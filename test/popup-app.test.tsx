@@ -14,9 +14,10 @@ import type {
 
 const readyState: ReadyPopupState = {
   kind: 'ready',
-  tab: { id: 7, url: 'https://example.com/article' },
+  tab: { id: 7, url: 'https://example.com/article', documentId: 'article-document' },
   hostname: 'example.com',
   enabled: false,
+  temporaryFeatures: null,
   features: {
     textSelection: true,
     contextMenu: true,
@@ -39,6 +40,8 @@ function createApi(overrides: Partial<PopupApi> = {}): PopupApi {
     })),
     setFeatures: vi.fn(async () => undefined),
     setAdvancedExpanded: vi.fn(async () => undefined),
+    setTemporary: vi.fn(async (_tab, _hostname, enabled, features) => (enabled ? features : null)),
+    openSiteAccess: vi.fn(async () => undefined),
     ...overrides,
   }
 }
@@ -128,6 +131,74 @@ describe('popup application', () => {
     )
   })
 
+  it('starts and stops temporary fixes without changing the site switch or saved features', async () => {
+    const user = userEvent.setup()
+    const temporaryFeatures = { ...readyState.features, cursor: false }
+    const setTemporary = vi.fn<PopupApi['setTemporary']>(async (_tab, _hostname, enabled) =>
+      enabled ? temporaryFeatures : null,
+    )
+    const api = createApi({
+      load: vi.fn(async () => ({ ...readyState, advancedExpanded: true })),
+      setTemporary,
+    })
+    renderApp(api)
+
+    await user.click(await screen.findByRole('button', { name: 'Enable on this page only' }))
+
+    const stop = await screen.findByRole('button', { name: 'Stop on this page' })
+    const toggle = screen.getByRole('switch', { name: 'Enable for this site' })
+    const cursor = screen.getByRole('checkbox', { name: 'Restore cursor styles' })
+    expect(screen.getByRole('status')).toHaveTextContent('Enabled on this page only')
+    expect(toggle).not.toBeChecked()
+    expect(cursor).not.toBeChecked()
+    expect(cursor).toBeDisabled()
+    expect(screen.getByText('Stop temporary fixes to change options')).toBeVisible()
+
+    await user.click(stop)
+
+    expect(await screen.findByRole('button', { name: 'Enable on this page only' })).toBeEnabled()
+    expect(screen.getByRole('status')).toHaveTextContent('Disabled for this site')
+    expect(toggle).not.toBeChecked()
+    expect(cursor).toBeChecked()
+    expect(cursor).toBeEnabled()
+    expect(setTemporary.mock.calls).toEqual([
+      [readyState.tab, readyState.hostname, true, readyState.features],
+      [readyState.tab, readyState.hostname, false, readyState.features],
+    ])
+    expect(api.setEnabled).not.toHaveBeenCalled()
+    expect(api.setFeatures).not.toHaveBeenCalled()
+  })
+
+  it('keeps temporary fixes active when promotion to persistent access is denied', async () => {
+    const user = userEvent.setup()
+    const temporaryFeatures = { ...readyState.features, cursor: false }
+    const api = createApi({
+      load: vi.fn(async () => ({ ...readyState, temporaryFeatures, advancedExpanded: true })),
+      setEnabled: vi.fn(async () => ({ enabled: false, permissionDenied: true })),
+    })
+    renderApp(api)
+
+    await screen.findByRole('button', { name: 'Stop on this page' })
+    const toggle = screen.getByRole('switch', { name: 'Enable for this site' })
+    await user.click(toggle)
+
+    expect(
+      await screen.findByText('Allow this site in the browser prompt to keep it enabled'),
+    ).toBeVisible()
+    expect(toggle).not.toBeChecked()
+    expect(screen.getByRole('button', { name: 'Stop on this page' })).toBeEnabled()
+    const cursor = screen.getByRole('checkbox', { name: 'Restore cursor styles' })
+    expect(cursor).not.toBeChecked()
+    expect(cursor).toBeDisabled()
+    expect(api.setEnabled).toHaveBeenCalledExactlyOnceWith(
+      readyState.tab,
+      readyState.hostname,
+      true,
+      readyState.features,
+    )
+    expect(api.setTemporary).not.toHaveBeenCalled()
+  })
+
   it('restores the switch and allows retry after an enablement save fails', async () => {
     const user = userEvent.setup()
     renderApp(
@@ -163,6 +234,16 @@ describe('popup application', () => {
     await user.click(screen.getByRole('checkbox', { name: 'Enable text selection' }))
     await waitFor(() => expect(toggle).not.toBeDisabled())
     expect(screen.getByText('Restriction details are unavailable')).toBeVisible()
+  })
+
+  it('opens the site access manager from the popup', async () => {
+    const user = userEvent.setup()
+    const api = createApi()
+    renderApp(api)
+
+    await user.click(screen.getByRole('button', { name: 'Manage site access' }))
+
+    expect(api.openSiteAccess).toHaveBeenCalledExactlyOnceWith()
   })
 
   it('disables the primary action on unsupported pages', async () => {

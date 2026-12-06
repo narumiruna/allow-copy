@@ -15,8 +15,14 @@ export function getPermissionOriginForUrl(rawUrl: unknown): string | null {
 }
 
 export function getPermissionOriginsForHostname(hostname: string): string[] {
-  if (!hostname || /[\s/\\]/u.test(hostname)) return []
+  if (!hostname || /[\s/\\*]/u.test(hostname)) return []
+  if (parseSupportedHttpUrl(`https://${hostname}/`)?.hostname !== hostname) return []
   return [`http://${hostname}/*`, `https://${hostname}/*`]
+}
+
+export function getExactPermissionHostname(origin: string): string | null {
+  const hostname = parseSupportedHttpUrl(origin)?.hostname
+  return hostname && getPermissionOriginsForHostname(hostname).includes(origin) ? hostname : null
 }
 
 export async function hasPersistentSiteAccessForUrl(

@@ -1,4 +1,4 @@
-import type { DetectionResults, FeatureSettings, SiteConfig } from '../types/extension'
+import type { DetectionResults, FeatureSettings } from '../types/extension'
 
 export function installContentScript(): void {
   type DocumentEventProperty = 'oncontextmenu' | 'onselectstart' | 'oncopy' | 'oncut' | 'onpaste'
@@ -33,6 +33,10 @@ export function installContentScript(): void {
   }
 
   let isEnabled = false
+  let persistentFeatures: FeatureSettings | null = null
+  let temporaryFeatures: FeatureSettings | null = null
+  let pageActive = true
+  let modeRevision = 0
   let features = { ...DEFAULT_FEATURES }
   let eventListeners: RegisteredListener[] = []
   let observer: MutationObserver | null = null
@@ -64,33 +68,6 @@ export function installContentScript(): void {
       copyPaste:
         typeof candidate.copyPaste === 'boolean' ? candidate.copyPaste : DEFAULT_FEATURES.copyPaste,
       cursor: typeof candidate.cursor === 'boolean' ? candidate.cursor : DEFAULT_FEATURES.cursor,
-    }
-  }
-
-  function normalizeSiteConfig(value: unknown): SiteConfig {
-    if (typeof value === 'boolean') {
-      return { enabled: value, features: { ...DEFAULT_FEATURES } }
-    }
-
-    if (!isRecord(value)) {
-      return { enabled: false, features: { ...DEFAULT_FEATURES } }
-    }
-
-    return {
-      enabled: typeof value.enabled === 'boolean' ? value.enabled : value.enabled === undefined,
-      features: normalizeFeatures(value.features),
-    }
-  }
-
-  async function loadSiteConfig(): Promise<SiteConfig> {
-    try {
-      const result = await chrome.storage.sync.get(['sites'])
-      const sites = isRecord(result.sites) ? result.sites : {}
-      return Object.hasOwn(sites, window.location.hostname)
-        ? normalizeSiteConfig(sites[window.location.hostname])
-        : { enabled: false, features: { ...DEFAULT_FEATURES } }
-    } catch {
-      return { enabled: false, features: { ...DEFAULT_FEATURES } }
     }
   }
 
@@ -411,10 +388,45 @@ export function installContentScript(): void {
     checkReady()
   }
 
-  runWhenReady(() => {
-    detectRestrictions()
-    shouldPreventRightClickNavigation = loadRightClickNavigationPreference()
-    void loadSiteConfig().then((config) => initialize(config.enabled, config.features))
+  function applyMode(): void {
+    const settings = persistentFeatures ?? temporaryFeatures
+    if (
+      settings === null
+        ? !isEnabled
+        : isEnabled &&
+          features.textSelection === settings.textSelection &&
+          features.contextMenu === settings.contextMenu &&
+          features.copyPaste === settings.copyPaste &&
+          features.cursor === settings.cursor
+    )
+      return
+    if (settings && document.body) detectRestrictions()
+    initialize(settings !== null, settings)
+  }
+
+  runWhenReady(detectRestrictions)
+
+  window.addEventListener('pagehide', () => {
+    pageActive = false
+    modeRevision++
+    persistentFeatures = null
+    temporaryFeatures = null
+    lastRightClickAt = 0
+    shouldPreventRightClickNavigation = false
+    applyMode()
+  })
+  window.addEventListener('pageshow', ({ persisted }) => {
+    pageActive = true
+    if (!persisted) return
+    const revision = ++modeRevision
+    const restore = async () => {
+      const response = await chrome.runtime.sendMessage({ action: 'restoreCachedPage' })
+      if (modeRevision !== revision || !isRecord(response?.features)) return
+      persistentFeatures = normalizeFeatures(response.features)
+      shouldPreventRightClickNavigation = loadRightClickNavigationPreference()
+      applyMode()
+    }
+    void restore().catch(() => undefined)
   })
 
   document.addEventListener(
@@ -425,7 +437,7 @@ export function installContentScript(): void {
       }
       if (performance.now() - lastRightClickAt > PREVENT_RIGHT_CLICK_NAV_WINDOW_MS) return
       shouldPreventRightClickNavigation = true
-      persistRightClickNavigationPreference()
+      if (persistentFeatures) persistRightClickNavigationPreference()
     },
     true,
   )
@@ -434,28 +446,61 @@ export function installContentScript(): void {
     if (!isRecord(request) || typeof request.action !== 'string') return
 
     if (request.action === 'getDetectionInfo') {
-      sendResponse({ detectionResults: detectRestrictions() })
+      sendResponse({ detectionResults: detectRestrictions(), temporaryFeatures })
       return
     }
 
     if (request.hostname !== window.location.hostname) return
 
     if (request.action === 'toggleSite' && typeof request.enabled === 'boolean') {
-      initialize(request.enabled, request.features)
+      modeRevision++
+      if (request.enabled) {
+        if (!pageActive) return
+        if (!persistentFeatures) {
+          lastRightClickAt = 0
+          shouldPreventRightClickNavigation = loadRightClickNavigationPreference()
+        }
+        persistentFeatures = normalizeFeatures(request.features)
+        temporaryFeatures = null
+      } else if (persistentFeatures) {
+        persistentFeatures = null
+        shouldPreventRightClickNavigation = false
+      } else {
+        sendResponse({ success: true })
+        return
+      }
+      applyMode()
       sendResponse({ success: true })
       return
     }
 
-    if (request.action === 'updateFeatures' && isEnabled) {
-      initialize(true, request.features)
+    if (request.action === 'updateFeatures' && persistentFeatures) {
+      modeRevision++
+      persistentFeatures = normalizeFeatures(request.features)
+      applyMode()
       sendResponse({ success: true })
+    }
+
+    if (request.action === 'toggleTemporary' && window.top === window && pageActive) {
+      if (request.enabled === true && !persistentFeatures) {
+        temporaryFeatures = normalizeFeatures(request.features)
+      } else if (request.enabled === false) {
+        temporaryFeatures = null
+      } else {
+        return
+      }
+      modeRevision++
+      shouldPreventRightClickNavigation = false
+      lastRightClickAt = 0
+      applyMode()
+      sendResponse({ success: true, temporaryFeatures })
     }
   })
 }
 
-export async function executeInstallContentScript(tabId: number): Promise<void> {
-  await chrome.scripting.executeScript({
-    target: { tabId, allFrames: true },
+export function executeInstallContentScript(tabId: number, documentId?: string) {
+  return chrome.scripting.executeScript({
+    target: documentId ? { tabId, documentIds: [documentId] } : { tabId },
     func: installContentScript,
     injectImmediately: true,
   })

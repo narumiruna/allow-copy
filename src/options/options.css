@@ -1,0 +1,30 @@
+@import "@radix-ui/themes/styles.css";
+
+:root {
+  color-scheme: light dark;
+}
+
+body {
+  margin: 0;
+}
+
+.radix-themes {
+  min-block-size: 100vh;
+}
+
+.site-access-hostname {
+  overflow-wrap: anywhere;
+}
+
+.site-access-actions button {
+  height: auto;
+  min-height: var(--base-button-height);
+  padding-block: var(--space-1);
+  white-space: normal;
+}
+
+.site-access-actions button[aria-disabled="true"] {
+  color: var(--gray-11);
+  background-color: var(--gray-a3);
+  cursor: default;
+}

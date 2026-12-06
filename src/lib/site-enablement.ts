@@ -1,4 +1,5 @@
 import type { FeatureSettings, PendingSiteEnable } from '../types/extension'
+import { getExactPermissionHostname } from './site-permissions'
 import { normalizeFeatures, type StorageAreaLike, setSiteConfig } from './storage'
 
 export const PENDING_SITE_ENABLE_KEY = 'pendingSiteEnable'
@@ -15,13 +16,8 @@ export function getHostnamesFromOrigins(origins: readonly string[] = []): string
   const hostnames = new Set<string>()
 
   for (const origin of origins) {
-    try {
-      const normalizedOrigin = origin.endsWith('/*') ? origin.slice(0, -1) : origin
-      const parsed = new URL(normalizedOrigin)
-      if (parsed.hostname) hostnames.add(parsed.hostname)
-    } catch {
-      // Ignore malformed browser origin patterns.
-    }
+    const hostname = getExactPermissionHostname(origin)
+    if (hostname) hostnames.add(hostname)
   }
 
   return [...hostnames]
@@ -38,9 +34,14 @@ export async function setPendingSiteEnable(
   hostname: string,
   features: FeatureSettings,
   storageArea: StorageAreaLike = getSessionStorage(),
+  attempt?: string,
 ): Promise<void> {
   const pending = await getPendingSiteEnablements(storageArea)
-  pending[hostname] = { hostname, features: normalizeFeatures(features) }
+  pending[hostname] = {
+    hostname,
+    features: normalizeFeatures(features),
+    ...(attempt && { attempt }),
+  }
   await storageArea.set({ [PENDING_SITE_ENABLE_KEY]: pending })
 }
 
@@ -55,6 +56,7 @@ export async function getPendingSiteEnable(
   return {
     hostname,
     features: normalizeFeatures(candidate.features),
+    ...(typeof candidate.attempt === 'string' && { attempt: candidate.attempt }),
   }
 }
 

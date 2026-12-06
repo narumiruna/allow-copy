@@ -73,6 +73,37 @@ describe('content restriction detection', () => {
     expect(send({ action: 'getDetectionInfo' })).toEqual(before)
   })
 
+  it('keeps temporary fixes through a persistent pause and drops them on pagehide', async () => {
+    await install()
+    const hostname = window.location.hostname
+    const temporary = {
+      action: 'toggleTemporary',
+      hostname,
+      enabled: true,
+      features: DEFAULT_FEATURES,
+    }
+    expect(send(temporary)).toMatchObject({ success: true, temporaryFeatures: DEFAULT_FEATURES })
+    expect(send({ action: 'toggleSite', hostname, enabled: false })).toEqual({ success: true })
+    expect(send({ action: 'getDetectionInfo' })).toMatchObject({
+      temporaryFeatures: DEFAULT_FEATURES,
+    })
+    window.dispatchEvent(new Event('pagehide'))
+    expect(send(temporary)).toBeUndefined()
+    window.dispatchEvent(new Event('pageshow'))
+    expect(send({ action: 'getDetectionInfo' })).toMatchObject({ temporaryFeatures: null })
+  })
+
+  it('replaces temporary fixes when the authorized persistent fixes apply', async () => {
+    await install()
+    const hostname = window.location.hostname
+    send({ action: 'toggleTemporary', hostname, enabled: true, features: DEFAULT_FEATURES })
+    expect(
+      send({ action: 'toggleSite', hostname, enabled: true, features: DEFAULT_FEATURES }),
+    ).toEqual({ success: true })
+    expect(send({ action: 'getDetectionInfo' })).toMatchObject({ temporaryFeatures: null })
+    expect(document.getElementById('allow-copy-style')).not.toBeNull()
+  })
+
   it('reads cut and paste getters once even though they are not reported restrictions', async () => {
     const cut = vi.fn(() => null)
     const paste = vi.fn(() => null)

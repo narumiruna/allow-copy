@@ -27,11 +27,13 @@ export interface DetectionResults {
 }
 
 export interface PendingSiteEnable {
+  attempt?: string
   hostname: string
   features: FeatureSettings
 }
 
 export interface RequestedTab {
+  documentId?: string
   id: number
   url: string
 }

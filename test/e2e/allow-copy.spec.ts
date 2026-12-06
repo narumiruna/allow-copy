@@ -1,29 +1,12 @@
-import type { BrowserContext, Frame, Page, Worker } from '@playwright/test'
+import type { Page } from '@playwright/test'
+import {
+  getActiveTabId,
+  openPopup,
+  openSiteAccess,
+  probeInteractionRestrictions,
+} from './browser-helpers'
 import { expect, test } from './fixtures'
 import { TEST_ORIGIN } from './test-site'
-
-async function getActiveTabId(page: Page, serviceWorker: Worker): Promise<number> {
-  await page.bringToFront()
-  return serviceWorker.evaluate(async () => {
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
-    if (typeof tab?.id !== 'number') throw new Error('Active tab is unavailable')
-    return tab.id
-  })
-}
-
-async function openPopup(
-  context: BrowserContext,
-  extensionId: string,
-  popupPath: string,
-  tabId: number,
-  url: string,
-): Promise<Page> {
-  const popup = await context.newPage()
-  await popup.goto(
-    `chrome-extension://${extensionId}/${popupPath}?tabId=${tabId}&url=${encodeURIComponent(url)}`,
-  )
-  return popup
-}
 
 async function selectRestrictedParagraph(page: Page): Promise<string> {
   const paragraph = page.locator('p').last()
@@ -40,29 +23,6 @@ async function selectRestrictedParagraph(page: Page): Promise<string> {
 async function ensureAdvancedOptionsOpen(popup: Page): Promise<void> {
   const advanced = popup.getByRole('button', { name: 'Advanced Options' })
   if ((await advanced.getAttribute('aria-expanded')) !== 'true') await advanced.click()
-}
-
-async function probeInteractionRestrictions(page: Frame | Page) {
-  return page.evaluate(() => {
-    const paragraph = document.querySelector('p')
-    if (!paragraph) return null
-
-    const selectEvent = new Event('selectstart', { bubbles: true, cancelable: true })
-    const contextEvent = new MouseEvent('contextmenu', {
-      bubbles: true,
-      cancelable: true,
-      button: 2,
-    })
-    const copyEvent = new Event('copy', { bubbles: true, cancelable: true })
-
-    return {
-      selectAllowed: paragraph.dispatchEvent(selectEvent),
-      contextAllowed: paragraph.dispatchEvent(contextEvent),
-      copyAllowed: paragraph.dispatchEvent(copyEvent),
-      bodyUserSelect: getComputedStyle(document.body).userSelect,
-      paragraphUserSelect: getComputedStyle(paragraph).userSelect,
-    }
-  })
 }
 
 for (const { fixture, handlerReady, paragraphUserSelect } of [
@@ -356,7 +316,7 @@ test('rejects a supported URL hint that does not match the target tab', async ({
   await expect(popup.getByRole('switch', { name: 'Enable for this site' })).toBeDisabled()
 })
 
-test('disables controls for unsupported pages', async ({
+test('disables controls but opens Site access from an unsupported page', async ({
   page,
   context,
   serviceWorker,
@@ -375,4 +335,5 @@ test('disables controls for unsupported pages', async ({
   await expect(popup.locator('#siteName')).toHaveText('Unsupported page')
   await expect(popup.getByRole('switch', { name: 'Enable for this site' })).toBeDisabled()
   await expect(popup.locator('#status')).toContainText('Not available on this page')
+  await openSiteAccess(popup, extensionId)
 })

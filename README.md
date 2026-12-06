@@ -4,11 +4,12 @@ Allow Copy is a privacy-first Chrome extension that restores copying, text selec
 
 ## Features
 
-- Opt in per hostname with no broad install-time host access.
+- Restore copying on the current page only, or opt in per hostname with no broad install-time host access.
 - Restore text selection, context menus, copy and cut operations, and cursor styles independently.
 - Detect common CSS and JavaScript restrictions.
-- Apply Advanced Options immediately and save them per site in `chrome.storage.sync`.
-- Show a badge when the current site is enabled.
+- Apply changes to **Advanced Options** immediately on enabled sites and save them per site in `chrome.storage.sync`.
+- Show a badge for persistent enablement.
+- Manage saved site settings and Chrome access separately.
 - Preserve legacy boolean site settings through automatic normalization and migration.
 
 ## Install From Source
@@ -27,30 +28,41 @@ Open `chrome://extensions/`, enable Developer mode, choose **Load unpacked**, an
 
 ## Usage
 
-1. Open an HTTP or HTTPS page.
-2. Open the Allow Copy popup.
-3. Turn on **Enable for this site**.
-4. Approve Chrome's permission prompt for that hostname.
-5. Expand **Advanced Options** to enable or disable individual fixes.
+Open an HTTP or HTTPS page, then open the Allow Copy toolbar popup.
 
-The popup can close while Chrome displays the permission prompt.
+### Enable on this page only
 
-The background service worker completes the pending enablement after permission is granted.
+Select **Enable on this page only** to apply the site's saved fixes, or the defaults if there are none. This does not request lasting access or change saved settings. While the popup shows **Enabled on this page only**, **Advanced Options** shows which fixes are in use without editing them.
 
-Protected browser pages and the Chrome Web Store are unsupported and leave the popup controls disabled.
+Temporary fixes apply only to the main page, not to embedded frames. Select **Stop on this page** to stop them. They also stop when you reload, navigate to a different document, or close the tab. Going back does not restore them. In-page navigation that keeps the same document, such as following a section link, keeps them active. Other tabs are not affected.
+
+### Enable for this site
+
+Turn on **Enable for this site** and approve Chrome's access prompt for that hostname. Use **Advanced Options** to choose which fixes to apply and save for that site.
+
+The popup can close during the prompt. Allow Copy completes enablement after Chrome grants access. If you were using temporary fixes, they continue until persistent enablement succeeds. Denying the prompt leaves temporary fixes active.
+
+### Manage site access
+
+Select **Manage site access** to open the manager in a full tab. For each hostname, it shows the saved preference separately from Chrome access on this device: HTTP, HTTPS, both, or neither. It includes saved sites without access and exact hostname grants without saved settings.
+
+- **Pause** turns off the synced site preference, so it also turns off the site on other devices that sync these settings. It keeps the site's configured fixes and Chrome access, and stops persistent fixes and clears badges on open pages without a reload. Resume from the site popup.
+- **Revoke access on this device** removes only Chrome's exact grants for that hostname on this device. It keeps the saved on/off preference and configured fixes, does not turn off the site on other devices, and does not stop separate temporary use. If Allow Copy cannot confirm that it removed persistent fixes from open pages, reload the affected pages.
+
+Protected browser pages and the Chrome Web Store do not support page or site enablement. **Manage site access** is still available from the popup.
 
 ## Privacy and Permissions
 
-Allow Copy does not collect, transmit, or analyze browsing data.
+Allow Copy does not collect, transmit, or analyze browsing data. Temporary enablement and site access management add no browser permissions.
 
 The required permissions are:
 
-- `activeTab` for the page associated with an explicit toolbar interaction.
+- `activeTab` for detecting restrictions and applying temporary fixes on the current page when you open the toolbar popup.
 - `storage` for per-site settings and pending permission state.
 - `scripting` for the compiled content function.
 - `webNavigation` for restoring behavior after navigation on enabled sites.
 
-HTTP and HTTPS access remains in `optional_host_permissions` and is requested per hostname only when the user enables that site.
+HTTP and HTTPS access remains in `optional_host_permissions`. Allow Copy requests access only for the hostname you enable with **Enable for this site**. A synced on preference alone does not apply persistent fixes without a local grant.
 
 ## Development
 

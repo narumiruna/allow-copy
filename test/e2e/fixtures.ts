@@ -9,6 +9,7 @@ const builtExtensionRoot = path.join(projectRoot, 'dist/chrome')
 const TEST_HOST_PERMISSIONS = ['http://127.0.0.1/*', 'https://127.0.0.1/*']
 
 interface ExtensionFixtures {
+  productionManifest: boolean
   context: BrowserContext
   serviceWorker: Worker
   extensionId: string
@@ -30,19 +31,27 @@ async function createTestExtension(): Promise<string> {
 }
 
 export const test = base.extend<ExtensionFixtures>({
-  context: async ({ browserName: _browserName }, use) => {
-    const userDataDir = await mkdtemp(path.join(os.tmpdir(), 'allow-copy-playwright-'))
-    const extensionRoot = await createTestExtension()
-    const context = await chromium.launchPersistentContext(userDataDir, {
-      channel: 'chromium',
-      args: [`--disable-extensions-except=${extensionRoot}`, `--load-extension=${extensionRoot}`],
-    })
+  productionManifest: [false, { option: true }],
 
+  context: async ({ productionManifest }, use) => {
+    const userDataDir = await mkdtemp(path.join(os.tmpdir(), 'allow-copy-playwright-'))
+    const extensionRoot = productionManifest ? builtExtensionRoot : await createTestExtension()
+    let context: BrowserContext | undefined
     try {
+      context = await chromium.launchPersistentContext(userDataDir, {
+        channel: 'chromium',
+        headless: true,
+        ignoreDefaultArgs: ['--disable-back-forward-cache'],
+        args: [
+          `--disable-extensions-except=${extensionRoot}`,
+          `--load-extension=${extensionRoot}`,
+          ...(productionManifest ? ['--enable-unsafe-extension-debugging'] : []),
+        ],
+      })
       await use(context)
     } finally {
-      await context.close()
-      await rm(extensionRoot, { recursive: true, force: true })
+      await context?.close()
+      if (!productionManifest) await rm(extensionRoot, { recursive: true, force: true })
       await rm(userDataDir, { recursive: true, force: true })
     }
   },
