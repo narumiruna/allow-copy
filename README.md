@@ -16,7 +16,7 @@ Allow Copy is a privacy-first Chrome extension that restores copying, text selec
 Requirements:
 
 - Node.js `^22.22.2 || ^24.15.0 || >=26.0.0` (22.22.2+ within Node 22, 24.15.0+ within Node 24, or Node 26+).
-- npm.
+- npm 10.9 or later.
 
 ```bash
 npm install
@@ -71,7 +71,23 @@ Extension.js writes production output to `dist/chrome`.
 
 `just zip` creates `dist/chrome/allow-copy-<version>.zip` for Chrome Web Store upload.
 
-`src/manifest.json` is the sole project version source; the private npm package is unversioned.
+## Releases
+
+Add a Changeset to a pull request when the change should appear in release notes:
+
+```bash
+npm run changeset -- --patch allow-copy -m "Describe the user-facing fix."
+```
+
+Use `--minor` for a new feature or `--major` for a breaking change. Commit the generated `.changeset/*.md` file. Changesets uses the largest pending bump for the next release.
+
+To release, manually run **Bump Version and Release** from `main`. The workflow requires a repository secret named `PAT_TOKEN` with Contents read and write access.
+
+The workflow applies the pending Changesets, generates `CHANGELOG.md`, and keeps `package.json`, `src/manifest.json`, and the npm lockfile at the same version. It stops if no Changeset bumps the version.
+
+After checks pass, the workflow pushes the release commit and tag and attaches the Chrome ZIP to a GitHub Release. It does not publish to npm or the Chrome Web Store.
+
+To preview a release in a disposable checkout with pending Changesets, run `npm run version:release` and `just zip`. The version command consumes the pending Changeset files locally but does not commit, tag, or publish.
 
 ## Testing
 

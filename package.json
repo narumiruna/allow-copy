@@ -1,5 +1,6 @@
 {
   "name": "allow-copy",
+  "version": "1.5.1",
   "description": "Enable copying and text selection on websites that disable these features",
   "private": true,
   "type": "module",
@@ -20,6 +21,8 @@
     "test": "vitest run",
     "test:e2e": "npm run build:chrome && playwright test",
     "check": "npm run lint && npm run typecheck && npm test && npm run build:chrome",
+    "changeset": "changeset",
+    "version:release": "changeset version && tsx tools/sync-manifest-version.ts && biome format --write src/manifest.json && npm install --package-lock-only --ignore-scripts --no-audit --no-fund",
     "zip": "tsx tools/package-extension.ts"
   },
   "dependencies": {
@@ -32,6 +35,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "^2.5.14",
+    "@changesets/cli": "^3.1.0",
     "@playwright/test": "^1.63.0",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/jest-dom": "^7.0.1",

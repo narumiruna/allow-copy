@@ -2,16 +2,6 @@ name: Bump Version and Release
 
 on:
   workflow_dispatch:
-    inputs:
-      bump:
-        description: Version bump
-        required: true
-        default: patch
-        type: choice
-        options:
-          - patch
-          - minor
-          - major
 
 permissions:
   contents: read
@@ -55,12 +45,17 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Bump project version
-        env:
-          BUMP_TYPE: ${{ inputs.bump }}
+      - name: Apply pending changesets
         run: |
+          previous_version="$(node -p 'require("./package.json").version')"
+          npm run version:release
+          version="$(node -p 'require("./package.json").version')"
+          if [[ "$version" == "$previous_version" ]]; then
+            echo "At least one changeset must bump the Allow Copy version." >&2
+            exit 1
+          fi
+
           git fetch --tags --force
-          version="$(npx tsx .github/scripts/bump-manifest-version.ts "$BUMP_TYPE")"
           tag="v$version"
 
           if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
@@ -82,14 +77,14 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add src/manifest.json
+          git add -- .changeset CHANGELOG.md package.json package-lock.json src/manifest.json
           git commit -m "chore(release): bump version to $VERSION"
           git tag "$TAG"
-          git push origin "HEAD:$GITHUB_REF_NAME"
-          git push origin "$TAG"
+          git push --atomic origin "HEAD:$GITHUB_REF_NAME" "refs/tags/$TAG"
 
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ secrets.PAT_TOKEN }}
         run: |
-          gh release create "$TAG" "dist/chrome/$ZIP_NAME" --title "$TAG" --generate-notes
+          gh release create "$TAG" "dist/chrome/$ZIP_NAME" --verify-tag --title "$TAG" \
+            --generate-notes --notes "See [CHANGELOG.md](https://github.com/$GITHUB_REPOSITORY/blob/$TAG/CHANGELOG.md) for release notes."
