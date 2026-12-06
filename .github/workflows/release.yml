@@ -1,90 +1,228 @@
-name: Bump Version and Release
+name: Release
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - main
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
 
-concurrency:
-  group: bump-version-release
-  cancel-in-progress: false
-
 jobs:
   release:
+    name: Prepare the release pull request or archive
+    if: github.repository == 'narumiruna/allow-copy' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      release_tag: ${{ steps.archive.outputs.tag }}
     steps:
-      - name: Require PAT_TOKEN
-        env:
-          PAT_TOKEN: ${{ secrets.PAT_TOKEN }}
-        run: |
-          if [[ -z "$PAT_TOKEN" ]]; then
-            echo "Configure a fine-grained PAT_TOKEN repository secret with Contents: Read and write access." >&2
-            exit 1
-          fi
-
-      - name: Require main branch
-        run: |
-          if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
-            echo "Run this workflow from main." >&2
-            exit 1
-          fi
-
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
-          token: ${{ secrets.PAT_TOKEN }}
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: '22.22.2'
           cache: npm
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Apply pending changesets
-        run: |
-          previous_version="$(node -p 'require("./package.json").version')"
-          npm run version:release
-          version="$(node -p 'require("./package.json").version')"
-          if [[ "$version" == "$previous_version" ]]; then
-            echo "At least one changeset must bump the Allow Copy version." >&2
-            exit 1
-          fi
-
-          git fetch --tags --force
-          tag="v$version"
-
-          if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
-            echo "Tag $tag already exists." >&2
-            exit 1
-          fi
-
-          echo "VERSION=$version" >> "$GITHUB_ENV"
-          echo "TAG=$tag" >> "$GITHUB_ENV"
-          echo "ZIP_NAME=allow-copy-$version.zip" >> "$GITHUB_ENV"
-
-      - name: Run checks
-        run: npm run check
-
-      - name: Build extension ZIP
-        run: npm run zip
-
-      - name: Commit and tag version
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -- .changeset CHANGELOG.md package.json package-lock.json src/manifest.json
-          git commit -m "chore(release): bump version to $VERSION"
-          git tag "$TAG"
-          git push --atomic origin "HEAD:$GITHUB_REF_NAME" "refs/tags/$TAG"
-
-      - name: Create GitHub release
+      - run: npm ci
+      - name: Update the Changesets release pull request
+        id: changesets
+        uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
+        with:
+          github-token: ${{ secrets.PAT_TOKEN }}
+          version-script: npm run version:release
+          commit-message: 'chore(release): version Allow Copy'
+          pr-title: 'chore(release): version Allow Copy'
+      - name: Check for an extension release
+        if: steps.changesets.outputs['has-changesets'] == 'false'
+        id: extension
         env:
-          GH_TOKEN: ${{ secrets.PAT_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$TAG" "dist/chrome/$ZIP_NAME" --verify-tag --title "$TAG" \
-            --generate-notes --notes "See [CHANGELOG.md](https://github.com/$GITHUB_REPOSITORY/blob/$TAG/CHANGELOG.md) for release notes."
+          version="$(node -p 'require("./package.json").version')"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Expected a stable version in the form X.Y.Z." >&2
+            exit 1
+          fi
+
+          # Do not submit versions that predate the Changesets workflow.
+          if [[ ! -f CHANGELOG.md ]] || ! grep -Fxq "## $version" CHANGELOG.md; then
+            echo "No Changesets release entry for $version."
+            exit 0
+          fi
+
+          tag="v$version"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if release=$(gh release view "$tag" --json isDraft,isPrerelease,assets); then
+            if ! jq -e '.isDraft == false and .isPrerelease == false' <<< "$release" >/dev/null; then
+              echo "Release $tag is not a published stable release." >&2
+              exit 1
+            fi
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            if jq -e --arg zip "allow-copy-$version.zip" \
+              'any(.assets[]; .name == $zip and .state == "uploaded" and .size > 0)' \
+              <<< "$release" >/dev/null; then
+              exit 0
+            fi
+          fi
+          echo "build=true" >> "$GITHUB_OUTPUT"
+      - name: Check and build the extension ZIP
+        if: steps.extension.outputs.build == 'true'
+        env:
+          RELEASE_TAG: ${{ steps.extension.outputs.tag }}
+        run: |
+          if git rev-parse -q --verify "refs/tags/$RELEASE_TAG^{commit}" >/dev/null; then
+            git checkout --detach "refs/tags/$RELEASE_TAG"
+            npm ci
+          fi
+          npm run check
+          npm run zip
+          test -s "dist/chrome/allow-copy-${RELEASE_TAG#v}.zip"
+      - name: Attach the ZIP to a stable GitHub release
+        id: archive
+        if: >-
+          steps.extension.outputs.tag != '' &&
+          (steps.extension.outputs.build == 'true' || github.event_name == 'workflow_dispatch')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.extension.outputs.tag }}
+          BUILD_ZIP: ${{ steps.extension.outputs.build }}
+          RELEASE_EXISTS: ${{ steps.extension.outputs.exists }}
+        run: |
+          if [[ "$BUILD_ZIP" == true ]]; then
+            archive="dist/chrome/allow-copy-${RELEASE_TAG#v}.zip"
+            if [[ "$RELEASE_EXISTS" == true ]]; then
+              gh release upload "$RELEASE_TAG" "$archive"
+            else
+              target=(--target "$GITHUB_SHA")
+              if git rev-parse -q --verify "refs/tags/$RELEASE_TAG^{commit}" >/dev/null; then
+                target=(--verify-tag)
+              fi
+              gh release create "$RELEASE_TAG" "$archive" "${target[@]}" --title "$RELEASE_TAG" \
+                --generate-notes --notes "See [CHANGELOG.md](https://github.com/$GITHUB_REPOSITORY/blob/$RELEASE_TAG/CHANGELOG.md) for release notes."
+            fi
+          fi
+          echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+
+  publish:
+    name: Submit the extension to the Chrome Web Store
+    needs: release
+    if: >-
+      github.repository == 'narumiruna/allow-copy' &&
+      github.ref == 'refs/heads/main' &&
+      needs.release.outputs.release_tag != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      RELEASE_TAG: ${{ needs.release.outputs.release_tag }}
+      CWS_PUBLISHER_ID: ${{ vars.CWS_PUBLISHER_ID }}
+      CWS_EXTENSION_ID: ${{ vars.CWS_EXTENSION_ID }}
+    steps:
+      - name: Download and verify the release ZIP
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GCP_WIF_PROVIDER: ${{ vars.GCP_WIF_PROVIDER }}
+          CWS_SERVICE_ACCOUNT: ${{ vars.CWS_SERVICE_ACCOUNT }}
+        shell: bash
+        run: |
+          : "${GCP_WIF_PROVIDER:?Set the GCP_WIF_PROVIDER Actions variable.}"
+          : "${CWS_SERVICE_ACCOUNT:?Set the CWS_SERVICE_ACCOUNT Actions variable.}"
+          : "${CWS_PUBLISHER_ID:?Set the CWS_PUBLISHER_ID Actions variable.}"
+          : "${CWS_EXTENSION_ID:?Set the CWS_EXTENSION_ID Actions variable.}"
+
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Expected a release tag in the form vX.Y.Z." >&2
+            exit 1
+          fi
+
+          if ! gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease \
+            | jq -e '.isDraft == false and .isPrerelease == false' >/dev/null; then
+            echo "Expected a published stable GitHub release." >&2
+            exit 1
+          fi
+
+          version="${RELEASE_TAG#v}"
+          archive="allow-copy-$version.zip"
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern "$archive"
+          if ! unzip -p "$archive" manifest.json \
+            | jq -e --arg version "$version" '.manifest_version == 3 and .version == $version' >/dev/null; then
+            echo "Expected a root Manifest V3 file with version $version." >&2
+            exit 1
+          fi
+      - name: Authenticate to Google Cloud
+        id: auth
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.CWS_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_lifetime: 600s
+          access_token_scopes: https://www.googleapis.com/auth/chromewebstore
+          create_credentials_file: false
+          export_environment_variables: false
+      - name: Upload and submit for review
+        env:
+          CWS_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
+        shell: bash
+        run: |
+          api=https://chromewebstore.googleapis.com
+          item="publishers/$CWS_PUBLISHER_ID/items/$CWS_EXTENSION_ID"
+          version="${RELEASE_TAG#v}"
+
+          cws() {
+            local response
+            if ! response=$(curl --silent --show-error --fail-with-body --max-time 60 \
+              --header "Authorization: Bearer $CWS_ACCESS_TOKEN" "$@"); then
+              jq -c '.error // empty' <<< "$response" >&2 || true
+              return 1
+            fi
+            printf '%s\n' "$response"
+          }
+
+          status=$(cws "$api/v2/$item:fetchStatus")
+          jq -e 'type == "object"' <<< "$status" >/dev/null
+          if jq -e --arg version "$version" '
+            any(.publishedItemRevisionStatus.distributionChannels[]?; .crxVersion == $version) or
+            (.submittedItemRevisionStatus | .state == "PENDING_REVIEW" and
+              any(.distributionChannels[]?; .crxVersion == $version))
+          ' <<< "$status" >/dev/null; then
+            echo "Version $version is already published or pending review."
+            exit 0
+          fi
+          if jq -e '(.submittedItemRevisionStatus.state | . == "PENDING_REVIEW" or . == "STAGED") or
+            .lastAsyncUploadState == "IN_PROGRESS"' <<< "$status" >/dev/null; then
+            echo "An upload or submission is already active. Check the Developer Dashboard." >&2
+            exit 1
+          fi
+
+          upload=$(cws --request POST --header 'Content-Type: application/zip' \
+            --data-binary "@allow-copy-$version.zip" "$api/upload/v2/$item:upload")
+          state=$(jq -r '.uploadState // empty' <<< "$upload")
+          for ((attempt = 0; attempt < 24; attempt++)); do
+            if [[ "$state" != IN_PROGRESS ]]; then
+              break
+            fi
+            sleep 5
+            status=$(cws "$api/v2/$item:fetchStatus")
+            state=$(jq -r '.lastAsyncUploadState // empty' <<< "$status")
+          done
+          if [[ "$state" != SUCCEEDED ]]; then
+            echo "Chrome Web Store upload did not succeed (state: ${state:-missing}). Check the Developer Dashboard." >&2
+            exit 1
+          fi
+
+          submission=$(cws --request POST --header 'Content-Type: application/json' \
+            --data '{"publishType":"DEFAULT_PUBLISH"}' "$api/v2/$item:publish")
+          jq -c '{state, warningInfo}' <<< "$submission"
+          jq -e '.state == "PENDING_REVIEW" or .state == "PUBLISHED" or .state == "PUBLISHED_TO_TESTERS"' \
+            <<< "$submission" >/dev/null

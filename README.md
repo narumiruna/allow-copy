@@ -81,11 +81,11 @@ npm run changeset -- --patch allow-copy -m "Describe the user-facing fix."
 
 Use `--minor` for a new feature or `--major` for a breaking change. Commit the generated `.changeset/*.md` file. Changesets uses the largest pending bump for the next release.
 
-To release, manually run **Bump Version and Release** from `main`. The workflow requires a repository secret named `PAT_TOKEN` with Contents read and write access.
+Pushes to `main` create or update the **chore(release): version Allow Copy** pull request. That pull request generates `CHANGELOG.md` and synchronizes `package.json`, `package-lock.json`, and `src/manifest.json`.
 
-The workflow applies the pending Changesets, generates `CHANGELOG.md`, and keeps `package.json`, `src/manifest.json`, and the npm lockfile at the same version. It stops if no Changeset bumps the version.
+After you merge the release pull request, **Release** checks the extension, attaches `allow-copy-X.Y.Z.zip` to the stable GitHub Release, and submits that ZIP to the Chrome Web Store. The store publishes the update after approval. The workflow does not publish to npm.
 
-After checks pass, the workflow pushes the release commit and tag and attaches the Chrome ZIP to a GitHub Release. It does not publish to npm or the Chrome Web Store.
+See [Chrome Web Store setup and recovery](CHROMEWEBSTORE.md#publisher-setup) for the required GitHub and Google Cloud configuration.
 
 To preview a release in a disposable checkout with pending Changesets, run `npm run version:release` and `just zip`. The version command consumes the pending Changeset files locally but does not commit, tag, or publish.
 
