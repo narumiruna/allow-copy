@@ -15,36 +15,17 @@ Run the normal repository gate:
 just check
 ```
 
-This checks Biome, strict TypeScript, Vitest, and the Extension.js production build.
-
 Run browser tests against the compiled extension:
 
 ```bash
 just e2e
 ```
 
-Playwright loads `dist/chrome` and uses only local pages served from `127.0.0.1`.
-
-The suite starts its own server and fails if its port is occupied; it never reuses an unrelated server. Choose another port when needed:
+If the test server's port is in use, choose another port:
 
 ```bash
 ALLOW_COPY_TEST_PORT=4273 npm run test:e2e
 ```
-
-Keep both interaction fixtures: `test-restriction.html` installs handlers at DOMContentLoaded and inherits body selection restrictions; `test/fixtures/blocked-interactions.html` installs handlers inline and explicitly restricts paragraphs.
-
-Automated coverage includes:
-
-- accessible popup switch, checkboxes, and Advanced Options disclosure,
-- enabled state persistence after navigation,
-- compiled `executeScript({ func })` content injection,
-- popup and background reinjection into dynamically added same-origin frames,
-- selection and context-menu restoration,
-- immediate and persisted per-feature updates,
-- unsupported-page handling,
-- storage migration and forward-compatible unknown fields,
-- permission and pending-enablement behavior,
-- popup mutation rollback after failed saves.
 
 ## Manual Chrome Check
 
@@ -63,13 +44,13 @@ Automated coverage includes:
 
 ## Permission Lifecycle
 
-Verify this path after permission-related changes:
+Run these checks after permission changes. Playwright pre-grants access to its local fixtures and does not show Chrome's permission prompt.
 
 1. Remove the extension's access for the test hostname in Chrome.
 2. Ensure the site is disabled in sync storage.
 3. Enable the site from the popup.
 4. Approve the Chrome permission prompt even if the popup closes.
-5. Reopen the popup and verify the site is enabled. If the permission prompt destroyed the popup, reload the page to apply the fixes; the current background finalization saves enablement but does not reconfigure an already-injected disabled document.
+5. Reopen the popup and verify the site is enabled. If the popup closed and the page is still restricted, reload it.
 6. Deny the prompt on another hostname and verify the site stays disabled and can be retried. Recovery guidance appears if the popup survives; otherwise reopen it and retry the off switch.
 
 ## Storage Compatibility
@@ -85,7 +66,7 @@ Use DevTools only in a disposable extension profile.
 ```bash
 just clean
 just zip
-unzip -l dist/chrome/allow-copy-<version>.zip
+unzip -l dist/chrome/allow-copy-*.zip
 ```
 
 The ZIP must contain the compiled `manifest.json`, `action/`, `background/`, and `images/` paths.
