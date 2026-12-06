@@ -11,6 +11,10 @@ describe('manifest permissions', () => {
     ])
   })
 
+  it('registers the site access manager as a full-tab options page', () => {
+    expect(manifest.options_ui).toEqual({ page: 'options/index.html', open_in_tab: true })
+  })
+
   it('declares HTTP and HTTPS host permissions as optional only', () => {
     expect([...manifest.optional_host_permissions].sort()).toEqual(['http://*/*', 'https://*/*'])
     expect(manifest).not.toHaveProperty('host_permissions')

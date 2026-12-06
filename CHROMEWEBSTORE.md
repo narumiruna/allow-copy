@@ -24,8 +24,14 @@ If the store submission fails, check the Developer Dashboard before you re-run t
 
 - **Name:** Allow Copy
 - **Short description:** Enable copying and text selection on websites that disable these features.
-- **Single purpose:** Restore standard text interactions on sites the user enables.
-- **Detailed description:** Restore copying, text selection, right-click menus, and normal cursor behavior on sites that restrict them. Open the Allow Copy toolbar icon, enable the site, and approve access for that hostname. Use Advanced Options to choose which interactions to restore. Allow Copy does not track browsing activity.
+- **Single purpose:** Restore standard text interactions on pages and sites the user enables.
+- **Detailed description:** Restore copying, text selection, right-click menus, and normal cursor behavior on sites that restrict them.
+
+  Open the Allow Copy toolbar popup and choose **Enable on this page only** to restore these interactions without granting lasting access. Temporary fixes apply only to the main page, not embedded frames. They stop when you choose **Stop on this page**, reload, navigate to a different document, or close the tab.
+
+  For repeat visits, turn on **Enable for this site** and approve Chrome's access prompt for that hostname. Use **Advanced Options** to choose which fixes to save for the site.
+
+  Open **Manage site access** to see your saved preferences and this device's access separately. **Pause** turns off the synced site preference but keeps your configured fixes and access. **Revoke access on this device** removes the local grant but keeps your saved preference and fixes. Reload affected pages if Allow Copy cannot confirm that it removed persistent fixes. Allow Copy does not track browsing activity.
 - **Primary language:** English
 - **Support:** [GitHub Issues](https://github.com/narumiruna/allow-copy/issues)
 - **Homepage:** [Allow Copy](https://github.com/narumiruna/allow-copy)
@@ -35,9 +41,11 @@ Confirm the listing category, publisher, contact email, visibility, distribution
 
 ## Permissions and privacy
 
+Temporary enablement and site access management do not add browser permissions.
+
 | Permission | Why Allow Copy needs it |
 | --- | --- |
-| `activeTab` | Detect restrictions on the current page when the user opens the toolbar popup. |
+| `activeTab` | Detect restrictions and apply temporary fixes on the current page when the user opens the toolbar popup. |
 | `storage` | Save the user's settings and keep pending requests if the permission prompt closes the popup. |
 | `scripting` | Restore the user's selected interactions on enabled pages. |
 | `webNavigation` | Restore the selected interactions after navigation on enabled sites. |

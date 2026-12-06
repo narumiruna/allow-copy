@@ -52,7 +52,9 @@ export function normalizeSiteConfig(value: unknown): SiteConfig {
   }
 }
 
-async function getRawSites(storageArea: StorageAreaLike): Promise<Record<string, unknown>> {
+export async function getRawSites(
+  storageArea: StorageAreaLike = getSyncStorage(),
+): Promise<Record<string, unknown>> {
   const result = await storageArea.get([SITES_KEY])
   return isRecord(result[SITES_KEY]) ? result[SITES_KEY] : {}
 }

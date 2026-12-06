@@ -59,7 +59,9 @@ function statusForState(
   }
   return state.enabled
     ? { tone: 'success', text: 'Enabled for this site' }
-    : { tone: 'neutral', text: 'Disabled for this site' }
+    : state.temporaryFeatures
+      ? { tone: 'success', text: 'Enabled on this page only' }
+      : { tone: 'neutral', text: 'Disabled for this site' }
 }
 
 function StatusIcon({ tone }: { tone: StatusMessage['tone'] }) {
@@ -204,7 +206,7 @@ export function App({ api = chromePopupApi }: AppProps) {
   }, [])
 
   const handleEnabledChange = (nextEnabled: boolean) => {
-    if (state?.kind !== 'ready') return
+    if (state?.kind !== 'ready' || mutationInFlight.current) return
     const previousEnabled = state.enabled
     setState({ ...state, enabled: nextEnabled })
     setStatusOverride({ tone: 'neutral', text: 'Saving…' })
@@ -213,7 +215,13 @@ export function App({ api = chromePopupApi }: AppProps) {
       try {
         const result = await api.setEnabled(state.tab, state.hostname, nextEnabled, state.features)
         setState((current) =>
-          current?.kind === 'ready' ? { ...current, enabled: result.enabled } : current,
+          current?.kind === 'ready'
+            ? {
+                ...current,
+                enabled: result.enabled,
+                temporaryFeatures: result.enabled ? null : current.temporaryFeatures,
+              }
+            : current,
         )
         setStatusOverride(
           result.permissionDenied
@@ -232,8 +240,31 @@ export function App({ api = chromePopupApi }: AppProps) {
     })
   }
 
+  const handleTemporaryChange = () => {
+    if (state?.kind !== 'ready' || state.enabled || mutationInFlight.current) return
+    void runMutation(async () => {
+      try {
+        const temporaryFeatures = await api.setTemporary(
+          state.tab,
+          state.hostname,
+          !state.temporaryFeatures,
+          state.features,
+        )
+        setState((current) =>
+          current?.kind === 'ready' ? { ...current, temporaryFeatures } : current,
+        )
+        setStatusOverride(null)
+      } catch {
+        setStatusOverride({
+          tone: 'error',
+          text: 'Could not change temporary fixes. Reopen the popup to try again.',
+        })
+      }
+    })
+  }
+
   const handleFeatureChange = (key: FeatureKey, checked: boolean) => {
-    if (state?.kind !== 'ready') return
+    if (state?.kind !== 'ready' || state.temporaryFeatures || mutationInFlight.current) return
     const previousFeatures = state.features
     const nextFeatures = { ...previousFeatures, [key]: checked }
     setState({ ...state, features: nextFeatures })
@@ -315,8 +346,16 @@ export function App({ api = chromePopupApi }: AppProps) {
 
       {readyState && (
         <>
+          {!readyState.enabled && (
+            <Button variant="soft" disabled={busy} onClick={handleTemporaryChange}>
+              {readyState.temporaryFeatures ? 'Stop on this page' : 'Enable on this page only'}
+            </Button>
+          )}
           <RestrictionList state={readyState} />
-          <FeatureSummary enabled={readyState.enabled} features={readyState.features} />
+          <FeatureSummary
+            enabled={readyState.enabled || Boolean(readyState.temporaryFeatures)}
+            features={readyState.temporaryFeatures ?? readyState.features}
+          />
 
           <Collapsible.Root
             id="advancedOptions"
@@ -338,10 +377,16 @@ export function App({ api = chromePopupApi }: AppProps) {
             </Collapsible.Trigger>
             <Collapsible.Content id="advancedContent" className="advanced-content">
               <Card mt="2" variant="surface">
-                {!readyState.enabled && (
+                {readyState.temporaryFeatures ? (
                   <Badge color="gray" mb="2">
-                    Will apply when enabled for this site
+                    Stop temporary fixes to change options
                   </Badge>
+                ) : (
+                  !readyState.enabled && (
+                    <Badge color="gray" mb="2">
+                      Will apply when enabled for this site
+                    </Badge>
+                  )
                 )}
                 <Flex direction="column" gap="1">
                   {FEATURE_KEYS.map((key, index) => (
@@ -350,8 +395,8 @@ export function App({ api = chromePopupApi }: AppProps) {
                       <label className="feature-control" htmlFor={`feature-${key}`}>
                         <Checkbox
                           id={`feature-${key}`}
-                          checked={readyState.features[key]}
-                          disabled={busy}
+                          checked={(readyState.temporaryFeatures ?? readyState.features)[key]}
+                          disabled={busy || Boolean(readyState.temporaryFeatures)}
                           onCheckedChange={(checked) => handleFeatureChange(key, checked === true)}
                         />
                         <Text size="2">{FEATURE_LABELS[key]}</Text>
@@ -365,6 +410,17 @@ export function App({ api = chromePopupApi }: AppProps) {
         </>
       )}
 
+      <Button
+        variant="ghost"
+        color="gray"
+        onClick={() => {
+          void api.openSiteAccess().catch(() => {
+            setStatusOverride({ tone: 'error', text: 'Could not open site access settings' })
+          })
+        }}
+      >
+        Manage site access
+      </Button>
       <span className="visually-hidden" aria-live="polite">
         {busy ? 'Saving changes' : ''}
       </span>

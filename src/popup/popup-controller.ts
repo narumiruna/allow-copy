@@ -1,8 +1,12 @@
 import { executeInstallContentScript } from '../content/install-content-script'
 import { classifyPopupInjectionError, parseSupportedHttpUrl } from '../lib/extension-logic'
-import { clearPendingSiteEnable, setPendingSiteEnable } from '../lib/site-enablement'
+import {
+  clearPendingSiteEnable,
+  getPendingSiteEnable,
+  setPendingSiteEnable,
+} from '../lib/site-enablement'
 import { ensurePersistentSiteAccess, hasPersistentSiteAccessForUrl } from '../lib/site-permissions'
-import { getSiteConfig, setSiteConfig } from '../lib/storage'
+import { getSiteConfig, normalizeFeatures, setSiteConfig } from '../lib/storage'
 import type { DetectionResults, FeatureSettings, RequestedTab } from '../types/extension'
 
 const UI_STATE_KEY = 'uiState'
@@ -13,6 +17,7 @@ export interface ReadyPopupState {
   hostname: string
   enabled: boolean
   features: FeatureSettings
+  temporaryFeatures?: FeatureSettings | null
   detectionResults: DetectionResults | null
   advancedExpanded: boolean
 }
@@ -46,6 +51,13 @@ export interface PopupApi {
     nextFeatures: FeatureSettings,
   ): Promise<void>
   setAdvancedExpanded(expanded: boolean): Promise<void>
+  setTemporary(
+    tab: RequestedTab,
+    hostname: string,
+    enabled: boolean,
+    features: FeatureSettings,
+  ): Promise<FeatureSettings | null>
+  openSiteAccess(): Promise<void>
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -53,10 +65,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function isDetectionResults(value: unknown): value is DetectionResults {
-  if (!isRecord(value) || !isRecord(value.cssRestrictions) || !isRecord(value.jsRestrictions)) {
+  if (!isRecord(value) || !isRecord(value.cssRestrictions) || !isRecord(value.jsRestrictions))
     return false
-  }
-
   return [
     value.cssRestrictions.userSelect,
     value.cssRestrictions.pointerEvents,
@@ -67,18 +77,12 @@ function isDetectionResults(value: unknown): value is DetectionResults {
   ].every((item) => typeof item === 'boolean')
 }
 
-function parseDetectionResults(value: unknown): DetectionResults | null {
-  return isRecord(value) && isDetectionResults(value.detectionResults)
-    ? value.detectionResults
-    : null
-}
-
 function getRequestedTab(): RequestedTab | null {
   try {
     const params = new URLSearchParams(window.location.search)
-    const tabId = Number(params.get('tabId'))
+    const id = Number(params.get('tabId'))
     const url = params.get('url')
-    return Number.isInteger(tabId) && tabId > 0 && url ? { id: tabId, url } : null
+    return Number.isInteger(id) && id > 0 && url ? { id, url } : null
   } catch {
     return null
   }
@@ -95,14 +99,13 @@ async function getCurrentTab(): Promise<RequestedTab | null> {
       // Fall back to the real active tab when a stale test URL is supplied.
     }
   }
-
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
   return typeof tab?.id === 'number' && tab.url ? { id: tab.id, url: tab.url } : null
 }
 
-async function injectContentScript(tabId: number): Promise<void> {
+async function injectContentScript(tab: RequestedTab): Promise<void> {
   try {
-    await executeInstallContentScript(tabId)
+    await executeInstallContentScript(tab.id, tab.documentId)
   } catch (error) {
     const classification = classifyPopupInjectionError(error)
     if (classification.shouldLog) console.error('Content script injection failed:', error)
@@ -110,13 +113,23 @@ async function injectContentScript(tabId: number): Promise<void> {
   }
 }
 
-async function getDetectionResults(tabId: number): Promise<DetectionResults | null> {
-  try {
-    return parseDetectionResults(
-      await chrome.tabs.sendMessage(tabId, { action: 'getDetectionInfo' }),
-    )
-  } catch {
-    return null
+function sendToDocument(tab: RequestedTab, message: Record<string, unknown>): Promise<unknown> {
+  return tab.documentId
+    ? chrome.tabs.sendMessage(tab.id, message, { documentId: tab.documentId })
+    : chrome.tabs.sendMessage(tab.id, message)
+}
+
+async function getPageInfo(tab: RequestedTab) {
+  const response = await sendToDocument(tab, { action: 'getDetectionInfo' }).catch(() => null)
+  return {
+    detectionResults:
+      isRecord(response) && isDetectionResults(response.detectionResults)
+        ? response.detectionResults
+        : null,
+    temporaryFeatures:
+      isRecord(response) && isRecord(response.temporaryFeatures)
+        ? normalizeFeatures(response.temporaryFeatures)
+        : null,
   }
 }
 
@@ -130,12 +143,13 @@ async function getAdvancedExpanded(): Promise<boolean> {
   }
 }
 
-async function sendSiteMessage(tabId: number, message: Record<string, unknown>): Promise<void> {
+async function sendSiteMessage(tab: RequestedTab, message: Record<string, unknown>): Promise<void> {
   try {
-    await chrome.tabs.sendMessage(tabId, message)
-  } catch {
-    await injectContentScript(tabId)
-    await chrome.tabs.sendMessage(tabId, message)
+    await sendToDocument(tab, message)
+  } catch (error) {
+    if (message.enabled === false || !(await hasPersistentSiteAccessForUrl(tab.url))) throw error
+    await injectContentScript(tab)
+    await sendToDocument(tab, message)
   }
 }
 
@@ -146,128 +160,148 @@ async function rollbackSiteConfig(
 ): Promise<void> {
   try {
     await setSiteConfig(hostname, { enabled, features })
-  } catch (rollbackError) {
-    console.error('Failed to roll back site configuration:', rollbackError)
+  } catch (error) {
+    console.error('Failed to roll back site configuration:', error)
   }
+}
+
+async function enablePersistently(
+  hostname: string,
+  features: FeatureSettings,
+): Promise<EnabledMutationResult> {
+  const attempt = crypto.randomUUID()
+  await setPendingSiteEnable(hostname, features, undefined, attempt)
+  const clearAttempt = async () => {
+    if ((await getPendingSiteEnable(hostname))?.attempt === attempt)
+      await clearPendingSiteEnable(hostname)
+  }
+  let granted: boolean
+  try {
+    granted = await ensurePersistentSiteAccess(hostname)
+  } catch (error) {
+    await clearAttempt()
+    throw error
+  }
+  if (!granted) {
+    await clearAttempt()
+    return { enabled: false, permissionDenied: true }
+  }
+  const result = await chrome.runtime.sendMessage({
+    action: 'finishPersistentEnable',
+    hostname,
+    attempt,
+  })
+  if (!result?.ok || typeof result.enabled !== 'boolean')
+    throw new Error('Could not save site setting')
+  return { enabled: result.enabled, permissionDenied: false }
 }
 
 export const chromePopupApi: PopupApi = {
   async load() {
     const tab = await getCurrentTab()
-    if (!tab) {
+    if (!tab)
       return { kind: 'error', siteName: 'No active tab', message: 'Could not find the active tab' }
-    }
-
     const parsedUrl = parseSupportedHttpUrl(tab.url)
-    if (!parsedUrl) {
+    if (!parsedUrl)
       return {
         kind: 'unsupported',
         siteName: 'Unsupported page',
         message: 'Not available on this page',
       }
-    }
-
     const hostname = parsedUrl.hostname
     const config = await getSiteConfig(hostname)
-    let enabled = config.enabled
-
-    if (enabled && !(await hasPersistentSiteAccessForUrl(tab.url))) {
-      enabled = false
-      await setSiteConfig(hostname, { enabled: false, features: config.features })
-    }
-
+    const enabled = config.enabled && (await hasPersistentSiteAccessForUrl(tab.url))
     try {
-      await injectContentScript(tab.id)
+      const frame = await chrome.webNavigation.getFrame({ tabId: tab.id, frameId: 0 })
+      if (!frame?.documentId || frame.url !== tab.url) throw new Error('Page changed')
+      tab.documentId = frame.documentId
+      await injectContentScript(tab)
+      if (enabled)
+        await chrome.runtime.sendMessage({
+          action: 'refreshPersistentSite',
+          hostname,
+          tabId: tab.id,
+        })
     } catch {
-      return {
-        kind: 'error',
-        siteName: hostname,
-        message: 'Could not run on this page',
-      }
+      return { kind: 'error', siteName: hostname, message: 'Could not run on this page' }
     }
-
-    const [detectionResults, advancedExpanded] = await Promise.all([
-      getDetectionResults(tab.id),
+    const [pageInfo, advancedExpanded] = await Promise.all([
+      getPageInfo(tab),
       getAdvancedExpanded(),
     ])
-
     return {
       kind: 'ready',
       tab,
       hostname,
       enabled,
       features: config.features,
-      detectionResults,
+      ...pageInfo,
       advancedExpanded,
     }
   },
 
   async setEnabled(tab, hostname, enabled, features) {
+    if (enabled) return enablePersistently(hostname, features)
     const previousConfig = await getSiteConfig(hostname)
-
-    if (enabled) {
-      await setPendingSiteEnable(hostname, features)
-      let granted = false
-      try {
-        granted = await ensurePersistentSiteAccess(hostname)
-      } catch (error) {
-        await clearPendingSiteEnable(hostname)
-        throw error
-      }
-
-      if (!granted) {
-        await clearPendingSiteEnable(hostname)
-        return { enabled: false, permissionDenied: true }
-      }
-    } else {
-      await clearPendingSiteEnable(hostname)
-    }
-
+    await clearPendingSiteEnable(hostname)
     try {
-      await setSiteConfig(hostname, enabled ? { enabled, features } : { enabled })
-      await sendSiteMessage(tab.id, {
-        action: 'toggleSite',
-        hostname,
-        enabled,
-        features,
-      })
-      await clearPendingSiteEnable(hostname)
+      await setSiteConfig(hostname, { enabled: false })
+      await sendSiteMessage(tab, { action: 'toggleSite', hostname, enabled: false, features })
     } catch (error) {
       await rollbackSiteConfig(hostname, previousConfig.enabled, previousConfig.features)
-      await sendSiteMessage(tab.id, {
-        action: 'toggleSite',
-        hostname,
-        enabled: previousConfig.enabled,
-        features: previousConfig.features,
-      }).catch(() => undefined)
+      if (
+        !previousConfig.enabled ||
+        (await hasPersistentSiteAccessForUrl(tab.url).catch(() => false))
+      ) {
+        await sendSiteMessage(tab, { action: 'toggleSite', hostname, ...previousConfig }).catch(
+          () => undefined,
+        )
+      }
       throw error
     }
-
-    return { enabled, permissionDenied: false }
+    return { enabled: false, permissionDenied: false }
   },
 
   async setFeatures(tab, hostname, enabled, previousFeatures, nextFeatures) {
+    const config = await getSiteConfig(hostname)
+    const live = enabled && (await hasPersistentSiteAccessForUrl(tab.url))
     try {
-      const config = await getSiteConfig(hostname)
       await setSiteConfig(hostname, { ...config, features: nextFeatures })
-      if (enabled) {
-        await sendSiteMessage(tab.id, {
-          action: 'updateFeatures',
-          hostname,
-          features: nextFeatures,
-        })
-      }
+      if (live)
+        await sendSiteMessage(tab, { action: 'updateFeatures', hostname, features: nextFeatures })
     } catch (error) {
-      await rollbackSiteConfig(hostname, enabled, previousFeatures)
-      if (enabled) {
-        await sendSiteMessage(tab.id, {
+      await rollbackSiteConfig(hostname, config.enabled, previousFeatures)
+      if (live)
+        await sendSiteMessage(tab, {
           action: 'updateFeatures',
           hostname,
           features: previousFeatures,
         }).catch(() => undefined)
-      }
       throw error
     }
+  },
+
+  async setTemporary(tab, hostname, enabled, features) {
+    const frame = await chrome.webNavigation.getFrame({ tabId: tab.id, frameId: 0 })
+    if (!tab.documentId || frame?.documentId !== tab.documentId) throw new Error('Page changed')
+    const response = await sendToDocument(tab, {
+      action: 'toggleTemporary',
+      hostname,
+      enabled,
+      features,
+    })
+    if (
+      !isRecord(response) ||
+      response.success !== true ||
+      (enabled && !isRecord(response.temporaryFeatures))
+    ) {
+      throw new Error('Could not apply temporary changes')
+    }
+    return enabled ? normalizeFeatures(response.temporaryFeatures) : null
+  },
+
+  async openSiteAccess() {
+    await chrome.runtime.openOptionsPage()
   },
 
   async setAdvancedExpanded(expanded) {
