@@ -27,6 +27,13 @@ If the test server's port is in use, choose another port:
 ALLOW_COPY_TEST_PORT=4273 npm run test:e2e
 ```
 
+### Site state regressions
+
+- Vitest pauses one site's storage write while another site changes. Both orders must preserve the pause, the other site's edit and existing grants.
+- Vitest starts a new permission attempt before, during and after cleanup of an older attempt. Only the approved attempt's settings should persist.
+- Playwright delays style callbacks until after a feature change. The page must keep the latest selection and cursor settings, even after a repeated update or stylesheet removal.
+- Playwright serves the literal hostname `__proto__` from a local fixture. With the production manifest and temporary tab access, it saves a cursor preference while the site is off and checks it after reopening the popup.
+
 ## Manual Chrome Check
 
 Use a disposable Chrome profile with no saved Allow Copy settings or host grants. These checks need the real Chrome toolbar popup and optional permission prompt. Do not use the Playwright fixture that pre-grants host access.
@@ -47,7 +54,7 @@ Use a disposable Chrome profile with no saved Allow Copy settings or host grants
 
 ### Deny and approve real host access
 
-1. Start with temporary fixes active and no persistent grant. Turn on **Enable for this site** and deny Chrome's prompt, even if the popup has closed. Reopen the popup and verify **Enable for this site** stays off and can be retried. Verify **Enabled on this page only** remains and Chrome lists no persistent access for the hostname.
+1. Start with temporary fixes active and no persistent grant. Turn on **Enable for this site**. Verify that Chrome shows an access prompt for this hostname after the worker saves the pending request. A missing prompt or a user-gesture error is a failure. Deny the prompt, even if the popup has closed. Reopen the popup and verify **Enable for this site** stays off and can be retried. Verify **Enabled on this page only** remains and Chrome lists no persistent access for the hostname.
 2. Retry **Enable for this site**. Approve the prompt even if the popup closes. Reopen the popup and verify that persistent enablement succeeded, temporary mode ended, and the persistent badge appears. Verify that the fixes and badge persist after reload and that Chrome lists access for the hostname in the extension's site access settings.
 3. Check **Advanced Options** one at a time. Verify that turning off a fix returns only that behavior to the site's control. Keep at least one non-default setting and leave text selection enabled for the remaining checks. Reopen the popup and verify the feature and disclosure settings persist.
 

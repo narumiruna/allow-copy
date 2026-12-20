@@ -37,12 +37,12 @@ export async function setPendingSiteEnable(
   attempt?: string,
 ): Promise<void> {
   const pending = await getPendingSiteEnablements(storageArea)
-  pending[hostname] = {
+  const entry = {
     hostname,
     features: normalizeFeatures(features),
     ...(attempt && { attempt }),
   }
-  await storageArea.set({ [PENDING_SITE_ENABLE_KEY]: pending })
+  await storageArea.set({ [PENDING_SITE_ENABLE_KEY]: { ...pending, [hostname]: entry } })
 }
 
 export async function getPendingSiteEnable(
@@ -50,6 +50,7 @@ export async function getPendingSiteEnable(
   storageArea: StorageAreaLike = getSessionStorage(),
 ): Promise<PendingSiteEnable | null> {
   const pending = await getPendingSiteEnablements(storageArea)
+  if (!Object.hasOwn(pending, hostname)) return null
   const candidate = pending[hostname]
   if (!isRecord(candidate) || candidate.hostname !== hostname) return null
 
@@ -63,9 +64,16 @@ export async function getPendingSiteEnable(
 export async function clearPendingSiteEnable(
   hostname: string,
   storageArea: StorageAreaLike = getSessionStorage(),
+  attempt?: string,
 ): Promise<void> {
   const pending = await getPendingSiteEnablements(storageArea)
   if (!Object.hasOwn(pending, hostname)) return
+  const current = pending[hostname]
+  if (
+    attempt !== undefined &&
+    (!isRecord(current) || current.hostname !== hostname || current.attempt !== attempt)
+  )
+    return
 
   delete pending[hostname]
   await storageArea.set({ [PENDING_SITE_ENABLE_KEY]: pending })

@@ -37,6 +37,8 @@ export function installContentScript(): void {
   let temporaryFeatures: FeatureSettings | null = null
   let pageActive = true
   let modeRevision = 0
+  // Equal settings can advance modeRevision without replacing the pending cleanup.
+  let cleanupRevision = 0
   let features = { ...DEFAULT_FEATURES }
   let eventListeners: RegisteredListener[] = []
   let observer: MutationObserver | null = null
@@ -223,6 +225,7 @@ export function installContentScript(): void {
   function injectStyle(): void {
     if (!isEnabled) return
 
+    const revision = cleanupRevision
     const cssRules: string[] = []
     if (features.textSelection) {
       cssRules.push(`
@@ -236,6 +239,7 @@ export function installContentScript(): void {
 
     let attempts = 0
     const addStyle = (): void => {
+      if (revision !== cleanupRevision) return
       if (!document.head) {
         attempts += 1
         if (attempts < RAF_MAX_ATTEMPTS) requestAnimationFrame(addStyle)
@@ -305,6 +309,7 @@ export function installContentScript(): void {
   }
 
   function removeCleanup(): void {
+    cleanupRevision++
     if (observerThrottleTimer) {
       clearTimeout(observerThrottleTimer)
       observerThrottleTimer = null
@@ -318,6 +323,7 @@ export function installContentScript(): void {
   function startObserving(): void {
     if (!isEnabled) return
 
+    const revision = cleanupRevision
     observer = new MutationObserver(() => {
       if (observerThrottleTimer) clearTimeout(observerThrottleTimer)
       observerThrottleTimer = setTimeout(() => {
@@ -328,6 +334,7 @@ export function installContentScript(): void {
 
     let attempts = 0
     const startObserver = (): void => {
+      if (revision !== cleanupRevision) return
       if (document.head) {
         observer?.observe(document.head, { childList: true })
         return

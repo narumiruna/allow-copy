@@ -17,6 +17,25 @@ function setupFinalization() {
 }
 
 describe('pending site enablement', () => {
+  it.each(['__proto__', 'constructor', 'example.com'])(
+    'finalizes and clears the literal pending key %s',
+    async (host) => {
+      const { session, sync, finalize } = setupFinalization()
+      const features = { ...DEFAULT_FEATURES, cursor: false }
+      await setPendingSiteEnable('neighbor.test', DEFAULT_FEATURES, session)
+      await setPendingSiteEnable(host, features, session, 'mine')
+      expect(await getPendingSiteEnable(host, session)).toEqual({
+        hostname: host,
+        features,
+        attempt: 'mine',
+      })
+      expect(await finalize([`https://${host}/*`])).toEqual([host])
+      expect(await getSiteConfig(host, sync)).toEqual({ enabled: true, features })
+      expect(await getPendingSiteEnable(host, session)).toBeNull()
+      expect(await getPendingSiteEnable('neighbor.test', session)).not.toBeNull()
+    },
+  )
+
   it('extracts unique hostnames and ignores malformed origins', () => {
     expect(
       getHostnamesFromOrigins(['https://example.com/*', 'http://example.com/*', 'not an origin']),

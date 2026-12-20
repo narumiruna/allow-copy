@@ -1,13 +1,14 @@
 import { executeInstallContentScript } from '../content/install-content-script'
 import { classifyPopupInjectionError, parseSupportedHttpUrl } from '../lib/extension-logic'
-import {
-  clearPendingSiteEnable,
-  getPendingSiteEnable,
-  setPendingSiteEnable,
-} from '../lib/site-enablement'
 import { ensurePersistentSiteAccess, hasPersistentSiteAccessForUrl } from '../lib/site-permissions'
-import { getSiteConfig, normalizeFeatures, setSiteConfig } from '../lib/storage'
-import type { DetectionResults, FeatureSettings, RequestedTab } from '../types/extension'
+import { getSiteConfig, normalizeFeatures } from '../lib/storage'
+import type {
+  DetectionResults,
+  FeatureSettings,
+  RequestedTab,
+  SiteDocument,
+  SiteMutation,
+} from '../types/extension'
 
 const UI_STATE_KEY = 'uiState'
 
@@ -143,26 +144,14 @@ async function getAdvancedExpanded(): Promise<boolean> {
   }
 }
 
-async function sendSiteMessage(tab: RequestedTab, message: Record<string, unknown>): Promise<void> {
-  try {
-    await sendToDocument(tab, message)
-  } catch (error) {
-    if (message.enabled === false || !(await hasPersistentSiteAccessForUrl(tab.url))) throw error
-    await injectContentScript(tab)
-    await sendToDocument(tab, message)
-  }
+function targetDocument(tab: RequestedTab): SiteDocument {
+  if (!tab.documentId) throw new Error('Page changed')
+  return { tabId: tab.id, documentId: tab.documentId }
 }
 
-async function rollbackSiteConfig(
-  hostname: string,
-  enabled: boolean,
-  features: FeatureSettings,
-): Promise<void> {
-  try {
-    await setSiteConfig(hostname, { enabled, features })
-  } catch (error) {
-    console.error('Failed to roll back site configuration:', error)
-  }
+async function mutateSite(message: SiteMutation): Promise<void> {
+  const response = await chrome.runtime.sendMessage(message)
+  if (response?.ok !== true) throw new Error(response?.message ?? 'Could not save site setting')
 }
 
 async function enablePersistently(
@@ -170,16 +159,13 @@ async function enablePersistently(
   features: FeatureSettings,
 ): Promise<EnabledMutationResult> {
   const attempt = crypto.randomUUID()
-  await setPendingSiteEnable(hostname, features, undefined, attempt)
-  const clearAttempt = async () => {
-    if ((await getPendingSiteEnable(hostname))?.attempt === attempt)
-      await clearPendingSiteEnable(hostname)
-  }
+  await mutateSite({ action: 'beginPersistentEnable', hostname, attempt, features })
+  const clearAttempt = () => mutateSite({ action: 'cancelPersistentEnable', hostname, attempt })
   let granted: boolean
   try {
     granted = await ensurePersistentSiteAccess(hostname)
   } catch (error) {
-    await clearAttempt()
+    await clearAttempt().catch(() => undefined)
     throw error
   }
   if (!granted) {
@@ -242,43 +228,24 @@ export const chromePopupApi: PopupApi = {
 
   async setEnabled(tab, hostname, enabled, features) {
     if (enabled) return enablePersistently(hostname, features)
-    const previousConfig = await getSiteConfig(hostname)
-    await clearPendingSiteEnable(hostname)
-    try {
-      await setSiteConfig(hostname, { enabled: false })
-      await sendSiteMessage(tab, { action: 'toggleSite', hostname, enabled: false, features })
-    } catch (error) {
-      await rollbackSiteConfig(hostname, previousConfig.enabled, previousConfig.features)
-      if (
-        !previousConfig.enabled ||
-        (await hasPersistentSiteAccessForUrl(tab.url).catch(() => false))
-      ) {
-        await sendSiteMessage(tab, { action: 'toggleSite', hostname, ...previousConfig }).catch(
-          () => undefined,
-        )
-      }
-      throw error
-    }
+    await mutateSite({
+      action: 'disablePersistentSite',
+      hostname,
+      ...targetDocument(tab),
+      features,
+    })
     return { enabled: false, permissionDenied: false }
   },
 
   async setFeatures(tab, hostname, enabled, previousFeatures, nextFeatures) {
-    const config = await getSiteConfig(hostname)
-    const live = enabled && (await hasPersistentSiteAccessForUrl(tab.url))
-    try {
-      await setSiteConfig(hostname, { ...config, features: nextFeatures })
-      if (live)
-        await sendSiteMessage(tab, { action: 'updateFeatures', hostname, features: nextFeatures })
-    } catch (error) {
-      await rollbackSiteConfig(hostname, config.enabled, previousFeatures)
-      if (live)
-        await sendSiteMessage(tab, {
-          action: 'updateFeatures',
-          hostname,
-          features: previousFeatures,
-        }).catch(() => undefined)
-      throw error
-    }
+    await mutateSite({
+      action: 'setPersistentFeatures',
+      hostname,
+      ...targetDocument(tab),
+      enabled,
+      previousFeatures,
+      features: nextFeatures,
+    })
   },
 
   async setTemporary(tab, hostname, enabled, features) {

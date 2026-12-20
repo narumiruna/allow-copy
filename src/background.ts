@@ -6,6 +6,7 @@ import {
   getHostnamesFromOrigins,
   getPendingSiteEnable,
 } from './lib/site-enablement'
+import { applySiteMutation, isSiteMutation } from './lib/site-mutations'
 import {
   getPermissionOriginsForHostname,
   hasPersistentSiteAccessForUrl,
@@ -174,6 +175,18 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) =>
   if (!sender.url?.startsWith(chrome.runtime.getURL(''))) return
   if (typeof hostname !== 'string' || !getPermissionOriginsForHostname(hostname).length) return
 
+  if (isSiteMutation(message)) {
+    void enqueue(() => applySiteMutation(message)).then(
+      () => sendResponse({ ok: true }),
+      (error) =>
+        sendResponse({
+          ok: false,
+          message: error instanceof Error ? error.message : 'Could not save site setting',
+        }),
+    )
+    return true
+  }
+
   if (action === 'refreshPersistentSite' && typeof tabId === 'number') {
     void enqueue(() => reconcileTab(tabId, new Set([hostname]))).then(
       (ok) => sendResponse({ ok }),
@@ -182,7 +195,7 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) =>
     return true
   }
 
-  if (action === 'finishPersistentEnable' && typeof attempt === 'string') {
+  if (action === 'finishPersistentEnable' && typeof attempt === 'string' && attempt) {
     void enqueue(async () => {
       const origins = getPermissionOriginsForHostname(hostname)
       if (!(await chrome.permissions.contains({ origins }))) return false
