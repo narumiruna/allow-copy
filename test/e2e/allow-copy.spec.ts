@@ -257,6 +257,92 @@ test('applies and persists individual feature changes', async ({
   ).not.toBeChecked()
 })
 
+test('a delayed style retry cannot overwrite a newer update', async ({
+  page,
+  context,
+  extensionId,
+  popupPath,
+  serviceWorker,
+}) => {
+  await page.goto(`${TEST_ORIGIN}/test/fixtures/blocked-interactions.html`)
+  const tabId = await getActiveTabId(page, serviceWorker)
+  const popup = await openPopup(context, extensionId, popupPath, tabId, page.url())
+  await expect(popup.locator('#siteName')).toHaveText('127.0.0.1')
+  // Hold the installer's frame callbacks in its isolated world, not the page world.
+  await serviceWorker.evaluate(async (id) => {
+    await chrome.scripting.executeScript({
+      target: { tabId: id },
+      func: () => {
+        const head = document.head
+        head.remove()
+        document.body.style.cursor = 'wait'
+        const raf = window.requestAnimationFrame
+        const frames: FrameRequestCallback[] = []
+        window.requestAnimationFrame = (callback) => frames.push(callback)
+        Reflect.set(window, 'restoreHead', () => document.documentElement.prepend(head))
+        Reflect.set(window, 'releaseFrames', () => {
+          window.requestAnimationFrame = raf
+          for (const frame of frames) frame(performance.now())
+          return frames.length
+        })
+      },
+    })
+  }, tabId)
+  const send = async (action: string, selection: boolean) => {
+    const response = await serviceWorker.evaluate(
+      ({ id, message }) => chrome.tabs.sendMessage(id, message),
+      {
+        id: tabId,
+        message: {
+          action,
+          hostname: '127.0.0.1',
+          enabled: true,
+          features: {
+            textSelection: selection,
+            cursor: !selection,
+            copyPaste: false,
+            contextMenu: false,
+          },
+        },
+      },
+    )
+    expect(response).toEqual({ success: true })
+  }
+  const run = (name: string) =>
+    serviceWorker.evaluate(
+      async ({ id, name }) => {
+        const [result] = await chrome.scripting.executeScript({
+          target: { tabId: id },
+          func: (key: string) => Reflect.get(window, key)(),
+          args: [name],
+        })
+        return result.result
+      },
+      { id: tabId, name },
+    )
+  const sample = () =>
+    page
+      .locator('p')
+      .first()
+      .evaluate((p) => {
+        const style = getComputedStyle(p)
+        return [
+          style.userSelect,
+          style.cursor,
+          document.querySelectorAll('#allow-copy-style').length,
+        ]
+      })
+  await send('toggleSite', true)
+  await run('restoreHead')
+  await send('updateFeatures', false)
+  expect(await sample()).toEqual(['none', 'auto', 1])
+  expect(await run('releaseFrames')).toBeGreaterThan(0)
+  await send('toggleSite', false)
+  expect(await sample()).toEqual(['none', 'auto', 1])
+  await page.locator('#allow-copy-style').evaluate((node) => node.remove())
+  await expect.poll(sample).toEqual(['none', 'auto', 1])
+})
+
 test('restores blocked selection and context menu on the local regression fixture', async ({
   page,
   context,

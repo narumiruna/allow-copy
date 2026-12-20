@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { getSiteAccessRows } from '../src/lib/site-access'
+import { getPendingSiteEnable, setPendingSiteEnable } from '../src/lib/site-enablement'
 import { DEFAULT_FEATURES, getSiteConfig } from '../src/lib/storage'
+import { chromePopupApi } from '../src/popup/popup-controller'
 import { createStorageArea } from './helpers/storage'
 
 const hostname = 'example.com'
@@ -17,6 +20,11 @@ async function setup(enabled = false) {
     return []
   })
   const contains = vi.fn(async () => true)
+  const prompt = vi.fn(async () => true)
+  const getFrame = vi.fn(async ({ tabId }: { tabId: number }) => ({
+    documentId,
+    url: tabId === 7 ? url : 'https://unrelated.example/',
+  }))
   let origins = ['http://example.com/*', 'https://example.com/*']
   const remove = vi.fn(async ({ origins: removed }: { origins: string[] }) => {
     origins = origins.filter((origin) => !removed.includes(origin))
@@ -36,10 +44,17 @@ async function setup(enabled = false) {
   let runtimeMessage: Parameters<typeof chrome.runtime.onMessage.addListener>[0] | undefined
   let committed: ((details: { frameId: number; tabId: number; url: string }) => void) | undefined
 
+  let storageChanged: (changes: object, area: string) => void
+  const request = (message: Record<string, unknown>) =>
+    new Promise<unknown>((resolve) => {
+      if (!runtimeMessage?.(message, optionsSender, resolve)) resolve(undefined)
+    })
+
   vi.stubGlobal('chrome', {
     action: { setBadgeText, setBadgeBackgroundColor },
     permissions: {
       contains,
+      request: prompt,
       getAll,
       remove,
       onRemoved: {
@@ -55,6 +70,7 @@ async function setup(enabled = false) {
     },
     runtime: {
       getURL: () => 'chrome-extension://test/',
+      sendMessage: request,
       onMessage: {
         addListener: (listener: typeof runtimeMessage) => {
           runtimeMessage = listener
@@ -67,7 +83,15 @@ async function setup(enabled = false) {
       },
     },
     scripting: { executeScript },
-    storage: { onChanged: { addListener: vi.fn() }, session, sync },
+    storage: {
+      onChanged: {
+        addListener: (listener: typeof storageChanged) => {
+          storageChanged = listener
+        },
+      },
+      session,
+      sync,
+    },
     tabs: {
       get: vi.fn(),
       onActivated: { addListener: vi.fn() },
@@ -76,6 +100,7 @@ async function setup(enabled = false) {
       sendMessage,
     },
     webNavigation: {
+      getFrame,
       getAllFrames: vi.fn(async ({ tabId }: { tabId: number }) => [
         { frameId: 0, documentId, url: tabId === 7 ? url : 'https://unrelated.example/' },
       ]),
@@ -104,8 +129,13 @@ async function setup(enabled = false) {
     sendMessage,
     remove,
     runtimeMessage,
-    request: (message: Record<string, unknown>) =>
-      new Promise((resolve) => runtimeMessage?.(message, optionsSender, resolve)),
+    request,
+    prompt,
+    getFrame,
+    async reconcile() {
+      storageChanged({ sites: {} }, 'sync')
+      await request({ action: 'refreshPersistentSite', tabId: 7, hostname })
+    },
   }
 }
 
@@ -114,6 +144,193 @@ afterEach(() => {
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
   vi.resetModules()
+})
+
+describe('overlapping popup and worker mutations', () => {
+  const other = 'unrelated.example'
+  const tab = { id: 7, url, documentId }
+
+  it('rejects untrusted, malformed and mismatched popup mutations before writing', async () => {
+    const { runtimeMessage, request, sync, session, executeScript, sendMessage, getFrame } =
+      await setup(true)
+    const message = { action: 'disablePersistentSite', hostname, tabId: 7, documentId, features }
+    expect(runtimeMessage(message, { url }, vi.fn())).toBeUndefined()
+    for (const invalid of [
+      { ...message, hostname: '*' },
+      { ...message, documentId: '' },
+      { ...message, tabId: -1 },
+      { ...message, features: { cursor: false } },
+      { ...message, action: 'setPersistentFeatures', enabled: 'yes', previousFeatures: features },
+      { action: 'beginPersistentEnable', hostname, features, attempt: '' },
+      { action: 'cancelPersistentEnable', hostname },
+    ]) {
+      expect(await request(invalid)).toBeUndefined()
+    }
+    expect(getFrame).not.toHaveBeenCalled()
+    expect(await request({ ...message, documentId: 'stale' })).toMatchObject({ ok: false })
+    expect(await request({ ...message, tabId: 8 })).toMatchObject({ ok: false })
+    getFrame.mockResolvedValueOnce({ url: 'chrome://settings/', documentId })
+    expect(await request(message)).toMatchObject({ ok: false })
+    expect(sync.set).not.toHaveBeenCalled()
+    expect(session.set).not.toHaveBeenCalled()
+    expect(sendMessage).not.toHaveBeenCalled()
+    expect(executeScript).not.toHaveBeenCalled()
+  })
+
+  it.each(['storage', 'message'])(
+    'finishes rollback after a %s error before the next edit',
+    async (failure) => {
+      const { sync, sendMessage } = await setup(true)
+      const error = new Error('disable failed')
+      if (failure === 'storage') sync.set.mockRejectedValueOnce(error)
+      else sendMessage.mockRejectedValueOnce(error)
+      const disable = chromePopupApi.setEnabled(tab, hostname, false, features)
+      const edit = chromePopupApi.setFeatures(
+        { id: 8, url: 'https://unrelated.example/', documentId },
+        other,
+        false,
+        DEFAULT_FEATURES,
+        features,
+      )
+      await expect(disable).rejects.toThrow(error.message)
+      await edit
+      expect(await getSiteConfig(hostname)).toEqual({ enabled: true, features })
+      expect(await getSiteConfig(other)).toEqual({ enabled: false, features })
+      expect(sendMessage).toHaveBeenLastCalledWith(
+        7,
+        { action: 'toggleSite', hostname, enabled: true, features },
+        { documentId },
+      )
+      expect(sync.set.mock.calls.at(-2)?.[0].sites).not.toHaveProperty([other])
+      expect(sync.set.mock.calls.at(-1)?.[0].sites).toHaveProperty([other])
+    },
+  )
+
+  it('does not send a live edit for a stale enabled popup after a pause', async () => {
+    const { request, sendMessage } = await setup(true)
+    await request({ action: 'pauseSiteAccess', hostname })
+    sendMessage.mockClear()
+    await chromePopupApi.setFeatures(tab, hostname, true, features, DEFAULT_FEATURES)
+    expect(await getSiteConfig(hostname)).toEqual({ enabled: false, features: DEFAULT_FEATURES })
+    expect(sendMessage).not.toHaveBeenCalled()
+  })
+
+  it.each(['edit', 'pause'])('keeps both changes when %s writes first', async (first) => {
+    const { sync, request, reconcile, sendMessage, setBadgeText } = await setup(true)
+    await sync.set({ sites: { [hostname]: { enabled: true, features, future: 42 } } })
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const write = sync.set.getMockImplementation()
+    if (!write) throw Error('Missing storage fake')
+    sync.set.mockImplementationOnce(async (items) => {
+      entered.resolve()
+      await release.promise
+      await write(items)
+    })
+    const edit = () =>
+      chromePopupApi.setFeatures(
+        { id: 8, url: 'https://unrelated.example/', documentId },
+        other,
+        false,
+        DEFAULT_FEATURES,
+        features,
+      )
+    const pause = () => request({ action: 'pauseSiteAccess', hostname })
+    const one = first === 'edit' ? edit() : pause()
+    await entered.promise
+    const two = first === 'edit' ? pause() : edit()
+    // Allow all runnable promise jobs to drain while the first write is still suspended.
+    await new Promise((resolve) => setImmediate(resolve))
+    release.resolve()
+    const results = await Promise.all([one, two])
+    expect(results[first === 'edit' ? 1 : 0]).toMatchObject({ ok: true })
+    await reconcile()
+    expect(await getSiteConfig(other)).toEqual({ enabled: false, features })
+    expect(sync.snapshot().sites).toMatchObject({
+      [hostname]: { enabled: false, features, future: 42 },
+    })
+    expect(await getSiteAccessRows()).toContainEqual({
+      hostname,
+      enabled: false,
+      origins: ['http://example.com/*', 'https://example.com/*'],
+    })
+    expect(setBadgeText).toHaveBeenCalledWith({ tabId: 7, text: '' })
+    expect(sendMessage).toHaveBeenCalledWith(7, expect.objectContaining({ enabled: false }), {
+      documentId,
+    })
+    expect(sendMessage).not.toHaveBeenCalledWith(7, expect.objectContaining({ enabled: true }), {
+      documentId,
+    })
+  })
+
+  it.each(['during cleanup', 'before cleanup', 'after cleanup'])(
+    'keeps a new attempt started %s',
+    async (order) => {
+      const { session, sync, prompt, contains, permissionAdded, request } = await setup()
+      contains.mockResolvedValue(false)
+      await setPendingSiteEnable(other, features, session, 'other')
+      const firstPrompt = Promise.withResolvers<boolean>()
+      const started = Promise.withResolvers<void>()
+      const firstRead = Promise.withResolvers<void>()
+      const resume = Promise.withResolvers<void>()
+      const secondPrompt = Promise.withResolvers<boolean>()
+      const secondStarted = Promise.withResolvers<void>()
+      prompt
+        .mockImplementationOnce(async () => {
+          started.resolve()
+          return firstPrompt.promise
+        })
+        .mockImplementationOnce(async () => {
+          secondStarted.resolve()
+          return secondPrompt.promise
+        })
+      const begin = () => chromePopupApi.setEnabled(tab, hostname, true, features)
+      const old = chromePopupApi.setEnabled(tab, hostname, true, DEFAULT_FEATURES)
+      await started.promise
+      const token = (await getPendingSiteEnable(hostname))?.attempt
+      expect(token).toBeTruthy()
+      let next: ReturnType<typeof begin> | undefined
+      if (order === 'during cleanup') {
+        session.get.mockImplementationOnce(async () => {
+          const snapshot = session.snapshot()
+          firstRead.resolve()
+          await resume.promise
+          return snapshot
+        })
+        firstPrompt.resolve(false)
+        await firstRead.promise
+        next = begin()
+        await new Promise((resolve) => setImmediate(resolve))
+        resume.resolve()
+      } else if (order === 'before cleanup') {
+        next = begin()
+        await secondStarted.promise
+        firstPrompt.reject(new Error('denied'))
+      } else firstPrompt.resolve(false)
+      if (order === 'before cleanup') await expect(old).rejects.toThrow('denied')
+      else expect(await old).toEqual({ enabled: false, permissionDenied: true })
+      next ??= begin()
+      await secondStarted.promise
+      const pending = await getPendingSiteEnable(hostname)
+      expect(pending).toMatchObject({ features, attempt: expect.any(String) })
+      expect(pending?.attempt).not.toBe(token)
+      contains.mockResolvedValue(true)
+      await request({ action: 'finishPersistentEnable', hostname, attempt: token })
+      expect(await getPendingSiteEnable(hostname)).toEqual(pending)
+      if (order !== 'after cleanup')
+        permissionAdded({ origins: ['https://example.com/*', 'http://example.com/*'] })
+      secondPrompt.resolve(true)
+      expect(await next).toEqual({ enabled: true, permissionDenied: false })
+      if (order === 'after cleanup') {
+        permissionAdded({ origins: ['https://example.com/*', 'http://example.com/*'] })
+        await request({ action: 'refreshPersistentSite', hostname, tabId: 7 })
+      }
+      expect(await getSiteConfig(hostname)).toEqual({ enabled: true, features })
+      expect(sync.set).toHaveBeenCalledTimes(1)
+      expect(await getPendingSiteEnable(hostname)).toBeNull()
+      expect(await getPendingSiteEnable(other)).toMatchObject({ attempt: 'other' })
+    },
+  )
 })
 
 describe('background navigation', () => {

@@ -32,6 +32,23 @@ export interface PendingSiteEnable {
   features: FeatureSettings
 }
 
+export interface SiteDocument {
+  tabId: number
+  documentId: string
+}
+
+export type SiteMutation = { hostname: string } & (
+  | { action: 'beginPersistentEnable'; attempt: string; features: FeatureSettings }
+  | { action: 'cancelPersistentEnable'; attempt: string }
+  | (SiteDocument & { action: 'disablePersistentSite'; features: FeatureSettings })
+  | (SiteDocument & {
+      action: 'setPersistentFeatures'
+      enabled: boolean
+      previousFeatures: FeatureSettings
+      features: FeatureSettings
+    })
+)
+
 export interface RequestedTab {
   documentId?: string
   id: number

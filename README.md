@@ -129,10 +129,11 @@ src/
 └── types/
 ```
 
-- `src/background.ts` updates the badge, coordinates permission completion, and injects enabled sites after navigation.
+- `src/background.ts` queues changes to saved sites and pending permission requests, updates badges, and injects enabled sites after navigation. The queue orders changes on this device, not across Chrome Sync devices.
+- `src/lib/site-mutations.ts` handles popup requests in that queue, including document checks and rollback.
 - `src/content/install-content-script.ts` is a self-contained function compiled and serialized through `chrome.scripting.executeScript({ func })`.
 - `src/lib/storage.ts` preserves the existing sync schema and migrates legacy boolean entries.
-- `src/popup/` contains the React and Radix UI popup with controlled pending and rollback states.
+- `src/popup/` requests site access after the worker saves the pending attempt. The worker can finish saving after the popup closes.
 - `src/manifest.json` remains Chrome Manifest V3 with optional HTTP and HTTPS host access.
 
 ## Known Limitations

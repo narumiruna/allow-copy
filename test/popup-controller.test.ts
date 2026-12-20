@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { getPendingSiteEnable, setPendingSiteEnable } from '../src/lib/site-enablement'
+import { applySiteMutation, isSiteMutation } from '../src/lib/site-mutations'
 import { DEFAULT_FEATURES, getSiteConfig } from '../src/lib/storage'
 import { chromePopupApi } from '../src/popup/popup-controller'
 import type { SiteConfig } from '../src/types/extension'
@@ -21,10 +22,12 @@ function setup(config: SiteConfig = previousConfig) {
   const sendMessage = vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => ({
     success: true,
   }))
-  const runtimeMessage = vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => ({
-    ok: true,
-    enabled: true,
-  }))
+  const finish = vi.fn(async (): Promise<unknown> => ({ ok: true, enabled: true }))
+  const runtimeMessage = vi.fn(async (message: object) => {
+    if (!isSiteMutation(message)) return finish()
+    await applySiteMutation(message)
+    return { ok: true }
+  })
   const openOptionsPage = vi.fn(async () => undefined)
   const executeScript = vi.fn(async () => [])
   const contains = vi.fn(async () => false)
@@ -48,6 +51,7 @@ function setup(config: SiteConfig = previousConfig) {
     local,
     sendMessage,
     runtimeMessage,
+    finish,
     openOptionsPage,
     executeScript,
     contains,
@@ -71,7 +75,12 @@ describe('popup controller mutations', () => {
         attempt: expect.any(String),
       })
       expect(await getSiteConfig(hostname)).toEqual(previousConfig)
-      expect(runtimeMessage).not.toHaveBeenCalled()
+      expect(runtimeMessage).toHaveBeenCalledExactlyOnceWith({
+        action: 'beginPersistentEnable',
+        hostname,
+        features,
+        attempt: expect.any(String),
+      })
       return true
     })
 
@@ -82,7 +91,8 @@ describe('popup controller mutations', () => {
 
     const pending = await getPendingSiteEnable(hostname)
     expect(request).toHaveBeenCalledExactlyOnceWith({ origins: siteOrigins })
-    expect(runtimeMessage).toHaveBeenCalledExactlyOnceWith({
+    expect(runtimeMessage).toHaveBeenCalledTimes(2)
+    expect(runtimeMessage).toHaveBeenLastCalledWith({
       action: 'finishPersistentEnable',
       hostname,
       attempt: pending?.attempt,
@@ -93,9 +103,9 @@ describe('popup controller mutations', () => {
   })
 
   it('uses the finalizer result without re-requesting existing access', async () => {
-    const { contains, request, runtimeMessage } = setup()
+    const { contains, request, runtimeMessage, finish } = setup()
     contains.mockResolvedValue(true)
-    runtimeMessage.mockResolvedValueOnce({ ok: true, enabled: false })
+    finish.mockResolvedValueOnce({ ok: true, enabled: false })
 
     await expect(chromePopupApi.setEnabled(tab, hostname, true, features)).resolves.toEqual({
       enabled: false,
@@ -103,7 +113,7 @@ describe('popup controller mutations', () => {
     })
     expect(contains).toHaveBeenCalledExactlyOnceWith({ origins: siteOrigins })
     expect(request).not.toHaveBeenCalled()
-    expect(runtimeMessage).toHaveBeenCalledExactlyOnceWith({
+    expect(runtimeMessage).toHaveBeenLastCalledWith({
       action: 'finishPersistentEnable',
       hostname,
       attempt: expect.any(String),
@@ -155,7 +165,7 @@ describe('popup controller mutations', () => {
     })
   })
 
-  it('clears pending state without saving or messaging when access is denied', async () => {
+  it('clears pending state without saving or notifying the document when access is denied', async () => {
     const { request, sync, sendMessage, runtimeMessage } = setup()
     request.mockResolvedValue(false)
     await expect(chromePopupApi.setEnabled(tab, hostname, true, features)).resolves.toEqual({
@@ -165,7 +175,12 @@ describe('popup controller mutations', () => {
     expect(await getPendingSiteEnable(hostname)).toBeNull()
     expect(sync.set).not.toHaveBeenCalled()
     expect(sendMessage).not.toHaveBeenCalled()
-    expect(runtimeMessage).not.toHaveBeenCalled()
+    expect(runtimeMessage).toHaveBeenCalledTimes(2)
+    expect(runtimeMessage).toHaveBeenLastCalledWith({
+      action: 'cancelPersistentEnable',
+      hostname,
+      attempt: expect.any(String),
+    })
   })
 
   it('clears pending state when the permission API throws', async () => {
@@ -175,7 +190,12 @@ describe('popup controller mutations', () => {
     await expect(chromePopupApi.setEnabled(tab, hostname, true, features)).rejects.toBe(error)
     expect(await getPendingSiteEnable(hostname)).toBeNull()
     expect(sync.set).not.toHaveBeenCalled()
-    expect(runtimeMessage).not.toHaveBeenCalled()
+    expect(runtimeMessage).toHaveBeenCalledTimes(2)
+    expect(runtimeMessage).toHaveBeenLastCalledWith({
+      action: 'cancelPersistentEnable',
+      hostname,
+      attempt: expect.any(String),
+    })
   })
 
   it('does not request access if pending state cannot be saved', async () => {
@@ -186,12 +206,14 @@ describe('popup controller mutations', () => {
     )
     expect(request).not.toHaveBeenCalled()
     expect(sync.set).not.toHaveBeenCalled()
-    expect(runtimeMessage).not.toHaveBeenCalled()
+    expect(runtimeMessage).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ action: 'beginPersistentEnable' }),
+    )
   })
 
   it('reports a failed runtime finalization without writing config or clearing the pending attempt', async () => {
-    const { runtimeMessage, sync, sendMessage } = setup()
-    runtimeMessage.mockResolvedValueOnce({ ok: false })
+    const { finish, sync, sendMessage } = setup()
+    finish.mockResolvedValueOnce({ ok: false })
 
     await expect(chromePopupApi.setEnabled(tab, hostname, true, features)).rejects.toThrow(
       'Could not save site setting',

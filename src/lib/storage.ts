@@ -82,11 +82,12 @@ export async function setSiteConfig(
   storageArea: StorageAreaLike = getSyncStorage(),
 ): Promise<void> {
   const sites = await getRawSites(storageArea)
-  const existingRaw = isRecord(sites[hostname]) ? sites[hostname] : {}
+  const existingRaw =
+    Object.hasOwn(sites, hostname) && isRecord(sites[hostname]) ? sites[hostname] : {}
   const existingFeaturesRaw = isRecord(existingRaw.features) ? existingRaw.features : {}
   // Preserve features from this write's snapshot when disabling without feature changes.
   const features = 'features' in config ? config.features : existingFeaturesRaw
-  sites[hostname] = {
+  const updated = {
     ...existingRaw,
     enabled: config.enabled,
     features: {
@@ -95,7 +96,7 @@ export async function setSiteConfig(
     },
   }
 
-  await storageArea.set({ [SITES_KEY]: sites })
+  await storageArea.set({ [SITES_KEY]: { ...sites, [hostname]: updated } })
 }
 
 export async function migrateStorage(

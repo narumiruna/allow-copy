@@ -33,6 +33,24 @@ describe('site storage', () => {
     expect(normalizeSiteConfig(null)).toEqual({ enabled: false, features: DEFAULT_FEATURES })
   })
 
+  it.each(['__proto__', 'constructor', 'example.com'])(
+    'round-trips the literal site key %s',
+    async (host) => {
+      const { area, getSites } = createStorageArea({ 'neighbor.test': true })
+      const features = { ...DEFAULT_FEATURES, cursor: false }
+      await setSiteConfig(host, { enabled: true, features }, area)
+      expect(Object.hasOwn(getSites(), host)).toBe(true)
+      expect(Object.getPrototypeOf(getSites())).toBe(Object.prototype)
+      await setSiteConfig(host, { enabled: false }, area)
+      expect(await getSiteConfig(host, area)).toEqual({ enabled: false, features })
+      expect(getSites()['neighbor.test']).toBe(true)
+
+      const legacy = createStorageArea({ [host]: true })
+      await migrateStorage(legacy.area)
+      expect(legacy.getSites()[host]).toEqual({ enabled: true, features: DEFAULT_FEATURES })
+    },
+  )
+
   it('keeps existing features and unknown fields when disabling', async () => {
     const storage = createStorageArea({
       'example.com': {

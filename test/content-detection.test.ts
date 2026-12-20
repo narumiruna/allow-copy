@@ -104,6 +104,48 @@ describe('content restriction detection', () => {
     expect(document.getElementById('allow-copy-style')).not.toBeNull()
   })
 
+  it.each(['change', 'repeat', 'disable', 'pagehide'])(
+    'handles a late head after %s',
+    async (action) => {
+      await install()
+      const frames: FrameRequestCallback[] = []
+      vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) =>
+        frames.push(callback),
+      )
+      const hostname = window.location.hostname
+      const initial = {
+        action: 'toggleSite',
+        hostname,
+        enabled: true,
+        features: { ...DEFAULT_FEATURES, cursor: false },
+      }
+      const head = document.head
+      head.remove()
+      try {
+        expect(send(initial)).toEqual({ success: true })
+        expect(frames.length).toBeGreaterThan(0)
+      } finally {
+        document.documentElement.prepend(head)
+      }
+      const changed = { ...initial, features: { ...DEFAULT_FEATURES, textSelection: false } }
+      if (action === 'change')
+        expect(send({ ...changed, action: 'updateFeatures' })).toEqual({ success: true })
+      if (action === 'repeat') send(initial)
+      if (action === 'disable') send({ ...initial, enabled: false })
+      if (action === 'pagehide') window.dispatchEvent(new Event('pagehide'))
+      for (const frame of frames.splice(0)) frame(0)
+      if (action === 'change') send(changed)
+      const styles = document.querySelectorAll('#allow-copy-style')
+      if (action === 'disable' || action === 'pagehide') {
+        expect(styles).toHaveLength(0)
+      } else {
+        expect(styles).toHaveLength(1)
+        expect(styles[0].textContent?.includes('user-select: text')).toBe(action === 'repeat')
+        expect(styles[0].textContent?.includes('cursor: auto')).toBe(action === 'change')
+      }
+    },
+  )
+
   it('reads cut and paste getters once even though they are not reported restrictions', async () => {
     const cut = vi.fn(() => null)
     const paste = vi.fn(() => null)

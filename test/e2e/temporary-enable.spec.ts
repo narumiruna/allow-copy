@@ -55,6 +55,46 @@ function readExtensionState(serviceWorker: Worker, tabId: number) {
   )
 }
 
+test('round-trips a disabled cursor setting for the literal __proto__ hostname', async ({
+  page,
+  extensionId,
+  popupPath,
+  serviceWorker,
+}) => {
+  await page.route('http://__proto__/**', async (route) => {
+    const response = await route.fetch({ url: BLOCKED_INTERACTIONS_URL })
+    await route.fulfill({ response })
+  })
+  await page.goto('http://__proto__/')
+  await serviceWorker.evaluate(() =>
+    chrome.storage.sync.set({
+      sites: { 'neighbor.test': false },
+      uiState: { advancedExpanded: true },
+    }),
+  )
+  const open = async () => {
+    const popup = await openToolbarPopup(page, serviceWorker, extensionId, popupPath)
+    await expect(popup.locator('#siteName')).toHaveText('__proto__')
+    await expect(popup.getByRole('switch')).not.toBeChecked()
+    return { popup, cursor: popup.getByRole('checkbox', { name: 'Restore cursor styles' }) }
+  }
+  const { popup, cursor } = await open()
+  await expect(cursor).toBeChecked()
+  await cursor.click()
+  await expect(cursor).toBeEnabled()
+  await popup.close()
+  const stored = await serviceWorker.evaluate(async () => {
+    const { sites } = (await chrome.storage.sync.get('sites')) as { sites: Record<string, unknown> }
+    return {
+      own: Object.hasOwn(sites, '__proto__'),
+      neighbor: sites['neighbor.test'],
+      ordinary: Object.getPrototypeOf(sites) === Object.prototype,
+    }
+  })
+  expect(stored).toEqual({ own: true, neighbor: false, ordinary: true })
+  await expect((await open()).cursor).not.toBeChecked()
+})
+
 test('temporarily uses saved fixes without granting site access or changing storage', async ({
   page,
   serviceWorker,
